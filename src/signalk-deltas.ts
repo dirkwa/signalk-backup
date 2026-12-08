@@ -68,41 +68,6 @@ function isBackupCompleted(e: { type: string }): boolean {
 
 let state: DeltaEmitterState | null = null
 
-const METRIC_NAMES = [
-  'lastRunTimestamp',
-  'lastStatus',
-  'lastRunTier',
-  'nextScheduledTimestamp',
-  'lastRunBytes'
-] as const
-
-// A start during a declaration pass joins it, so no two passes write at once.
-let declaring: Promise<void> | null = null
-
-function declareEventPathsOnce(app: BackupServerAPI): Promise<void> {
-  declaring ??= declareEventPaths(app).finally(() => {
-    declaring = null
-  })
-  return declaring
-}
-
-// Event paths: each value stands until the next run, so stale data detection must not null it.
-async function declareEventPaths(app: BackupServerAPI): Promise<void> {
-  // setDefaultMetadata arrived in Signal K 2.30, before stale data detection did.
-  const setDefault = (app as Partial<Pick<BackupServerAPI, 'setDefaultMetadata'>>)
-    .setDefaultMetadata
-  if (!setDefault) return
-  // One at a time: each call rewrites the server's baseDeltas.json.
-  for (const name of METRIC_NAMES) {
-    const path = `${METRIC_BASE}.${name}`
-    try {
-      await setDefault.call(app, path, { updateContract: 'event' })
-    } catch (err) {
-      app.debug(`[signalk-deltas] declaring ${path} event-driven failed: ${String(err)}`)
-    }
-  }
-}
-
 // WHY idempotent + reconnect: container restart / image update during run shouldn't lose deltas.
 export function startSignalKEmitter(
   app: BackupServerAPI,
@@ -131,7 +96,6 @@ export function startSignalKEmitter(
     stopped: false
   }
   app.debug(`[signalk-deltas] starting SSE subscriber → ${baseUrl}/api/backups/events/stream`)
-  void declareEventPathsOnce(app)
   void connect(state)
 }
 
@@ -256,12 +220,16 @@ function emitMetrics(s: DeltaEmitterState, event: BackupCompletedEvent): void {
   })
 }
 
+// Each value stands until the next run; Signal K 2.31-2.37 read only the timeout, 2.38+ the contract.
+const NEVER_STALE = { updateContract: 'event', timeout: 0 } as const
+
 function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
   return [
     {
       path: `${METRIC_BASE}.lastRunBytes`,
       value: {
         units: 'B',
+        ...NEVER_STALE,
         description: 'Size of the most recent scheduled backup',
         displayName: 'Last backup size'
       }
@@ -269,6 +237,7 @@ function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
     {
       path: `${METRIC_BASE}.lastRunTimestamp`,
       value: {
+        ...NEVER_STALE,
         description: 'When the most recent scheduled backup ran',
         displayName: 'Last backup'
       }
@@ -276,6 +245,7 @@ function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
     {
       path: `${METRIC_BASE}.lastStatus`,
       value: {
+        ...NEVER_STALE,
         description: 'Outcome of the most recent scheduled backup run',
         displayName: 'Backup status'
       }
@@ -283,6 +253,7 @@ function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
     {
       path: `${METRIC_BASE}.lastRunTier`,
       value: {
+        ...NEVER_STALE,
         description: 'Scheduler tier that produced the most recent run',
         displayName: 'Last backup tier'
       }
@@ -290,6 +261,7 @@ function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
     {
       path: `${METRIC_BASE}.nextScheduledTimestamp`,
       value: {
+        ...NEVER_STALE,
         description: 'When the next scheduled backup is due (earliest of all tiers)',
         displayName: 'Next backup'
       }
@@ -441,7 +413,6 @@ export const __test_only__ = {
     }
   },
   handleEvent,
-  declareEventPaths,
   STORAGE_LOW_WARN,
   STORAGE_LOW_ALERT,
   STORAGE_LOW_CLEAR
