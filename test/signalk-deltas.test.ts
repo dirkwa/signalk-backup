@@ -3,7 +3,12 @@
 // hysteresis transitions.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { __test_only__, type BackupCompletedEvent } from '../src/signalk-deltas.js'
+import {
+  __test_only__,
+  startSignalKEmitter,
+  stopSignalKEmitter,
+  type BackupCompletedEvent
+} from '../src/signalk-deltas.js'
 import type { BackupServerAPI } from '../src/types.js'
 
 function makeApp(): { app: BackupServerAPI; handleMessage: ReturnType<typeof vi.fn> } {
@@ -132,6 +137,93 @@ describe('emitMetrics', () => {
     const second = metricsDelta(setup.handleMessage)
     const hasMeta2 = second.updates.some((u) => u.meta && u.meta.length > 0)
     expect(hasMeta2).toBe(false)
+  })
+
+  it('declares every published metric path event-driven, so stale detection leaves it alone', async () => {
+    const setDefaultMetadata = vi.fn(() => Promise.resolve(true))
+    const app = { ...setup.app, setDefaultMetadata } as unknown as BackupServerAPI
+    await __test_only__.declareEventPaths(app)
+    __test_only__.handleEvent(state, baseEvent())
+    const published = metricsDelta(setup.handleMessage).updates.flatMap((u) =>
+      (u.values ?? []).map((v) => v.path)
+    )
+    expect(published.length).toBeGreaterThan(0)
+    for (const path of published) {
+      expect(setDefaultMetadata).toHaveBeenCalledWith(path, { updateContract: 'event' })
+    }
+  })
+
+  it('declares the paths when the emitter starts', async () => {
+    // The SSE stream never answers; stopping aborts it.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise(() => undefined))
+    )
+    const setDefaultMetadata = vi.fn(() => Promise.resolve(true))
+    const app = { ...setup.app, setDefaultMetadata } as unknown as BackupServerAPI
+    try {
+      startSignalKEmitter(app, 'http://test', { emitSignalKDeltas: true })
+      await vi.waitFor(() => {
+        expect(setDefaultMetadata).toHaveBeenCalledTimes(5)
+      })
+    } finally {
+      stopSignalKEmitter()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('declares one path at a time, and a restart joins the pass in flight', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise(() => undefined))
+    )
+    let inFlight = 0
+    let maxInFlight = 0
+    const pending: Array<() => void> = []
+    const setDefaultMetadata = vi.fn(() => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      return new Promise<boolean>((resolve) => {
+        pending.push(() => {
+          inFlight -= 1
+          resolve(true)
+        })
+      })
+    })
+    const app = { ...setup.app, setDefaultMetadata } as unknown as BackupServerAPI
+    try {
+      startSignalKEmitter(app, 'http://test', { emitSignalKDeltas: true })
+      stopSignalKEmitter()
+      startSignalKEmitter(app, 'http://test', { emitSignalKDeltas: true })
+      expect(setDefaultMetadata).toHaveBeenCalledTimes(1)
+      for (let i = 0; i < 5; i++) {
+        await vi.waitFor(() => {
+          expect(pending.length).toBe(1)
+        })
+        pending.shift()?.()
+      }
+      await vi.waitFor(() => {
+        expect(inFlight).toBe(0)
+      })
+      expect(setDefaultMetadata).toHaveBeenCalledTimes(5)
+      expect(maxInFlight).toBe(1)
+    } finally {
+      stopSignalKEmitter()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('declares the remaining paths when one declaration fails, and on a server without the call', async () => {
+    const setDefaultMetadata = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('write failed'))
+      .mockResolvedValue(true)
+    const app = { ...setup.app, setDefaultMetadata } as unknown as BackupServerAPI
+    await __test_only__.declareEventPaths(app)
+    expect(setDefaultMetadata).toHaveBeenCalledTimes(5)
+    vi.mocked(setup.app.debug).mockClear()
+    await expect(__test_only__.declareEventPaths(setup.app)).resolves.toBeUndefined()
+    expect(setup.app.debug).not.toHaveBeenCalled()
   })
 
   it('nextScheduledTimestamp is the earliest of the three tiers', () => {
