@@ -103,7 +103,7 @@ Notification paths (alarm shape: `state` / `method` / `message` / `timestamp`):
 | `notifications.server.backup.overdue` | `warn` (last success > 2× tier interval) | a scheduled run for that tier succeeds |
 | `notifications.server.backup.storageLow` | `warn` < 10% free, `alert` < 5% | free space ≥ 12% (hysteresis) |
 
-`meta` (units, displayName, description) is emitted once on the first event so the data browser renders column labels correctly. To get human-readable byte values (`MB` / `GiB` / etc.) in the data browser, your SignalK server needs unit-preferences support for `B` — proposed upstream in [SignalK/signalk-server#2696](https://github.com/SignalK/signalk-server/pull/2696). Until that lands, the raw byte count is still emitted; clients can convert client-side.
+`meta` (units, displayName, description) is emitted once on the first event so the data browser renders column labels correctly. At start the plugin also declares the `server.backup.*` paths event-driven (`updateContract: "event"`, through `setDefaultMetadata`): each value stands until the next run, so with stale data detection on, Signal K does not time them out between runs. To get human-readable byte values (`MB` / `GiB` / etc.) in the data browser, your SignalK server needs unit-preferences support for `B` — proposed upstream in [SignalK/signalk-server#2696](https://github.com/SignalK/signalk-server/pull/2696). Until that lands, the raw byte count is still emitted; clients can convert client-side.
 
 ## License
 
