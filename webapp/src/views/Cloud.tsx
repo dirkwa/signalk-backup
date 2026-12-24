@@ -513,7 +513,7 @@ export function Cloud() {
                           setSuccess('Local destination configured')
                         }}
                         onError={setError}
-                        managedContainer={pluginStatus.data?.container.managed !== false}
+                        managedContainer={pluginStatus.data?.container.managed === true}
                       />
                     </>
                   )}

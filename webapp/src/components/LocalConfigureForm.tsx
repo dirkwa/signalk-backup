@@ -18,7 +18,7 @@ interface Props {
   /** Called once a destination has been successfully configured. */
   onConfigured: () => void
   onError: (msg: string) => void
-  /** False only when the plugin talks to a backup server it does not run. */
+  /** True when the plugin runs the backup server container itself. */
   managedContainer: boolean
 }
 
