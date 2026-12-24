@@ -33,4 +33,4 @@ A file is replaced only once its new copy has been read whole, and a file no lon
 
 ## Versions
 
-signalk-backup reads a plugin in process when the plugin has offered an export, and over its HTTP route otherwise, so either side can be updated first. Over HTTP an export only works while security is off or read-only access is allowed.
+signalk-backup reads QuestDB, Grafana and signalk-database in process when they have offered an export, and over their HTTP routes otherwise, so either side can be updated first. Any other plugin is exported only through its offer: without one, nothing of it is exported. Over HTTP an export only works while security is off or read-only access is allowed.
