@@ -128,6 +128,31 @@ describe('proxy', () => {
       expect(res.text).toBe(payload)
     })
 
+    it('uploads reach the upstream although body-parser left an empty req.body', async () => {
+      const app = express()
+      // signalk-server's body-parser 1.x sets this on every request before the plugin sees it.
+      app.use((req, _res, next) => {
+        req.body = {}
+        next()
+      })
+      registerProxy(app, { getUpstreamBase: () => upstreamUrl() })
+      const res = await request(app)
+        .post('/api/echo')
+        .attach('file', Buffer.from('zip-bytes'), 'backup.zip')
+      expect(res.status).toBe(201)
+      expect(res.text).toContain('filename="backup.zip"')
+      expect(res.text).toContain('zip-bytes')
+    })
+
+    it('a parsed JSON body is sent on as JSON', async () => {
+      const app = express()
+      app.use(express.json())
+      registerProxy(app, { getUpstreamBase: () => upstreamUrl() })
+      const res = await request(app).post('/api/echo').send({ description: 'before update' })
+      expect(res.status).toBe(201)
+      expect(res.text).toBe('{"description":"before update"}')
+    })
+
     it('large response bodies are streamed without buffering', async () => {
       const app = buildApp(() => upstreamUrl())
       const res = await request(app).get('/api/big').buffer(true)
@@ -194,6 +219,12 @@ describe('proxy', () => {
       expect(res.status).toBe(200)
       const body = asRecord(res.body)
       expect(body['x-keep-me']).toBe('yes')
+    })
+
+    it('drops Expect, which fetch refuses to send', async () => {
+      const app = buildApp(() => upstreamUrl())
+      const res = await request(app).get('/api/health').set('expect', '100-continue')
+      expect(res.status).toBe(200)
     })
 
     it('rewrites Host to the upstream (does not leak the SignalK origin)', async () => {
