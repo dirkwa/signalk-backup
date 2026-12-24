@@ -146,7 +146,10 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
           `${r.totalBytes} bytes, ${r.durationMs}ms`
       )
     } catch (err) {
-      opts.log?.(`[db-export] ${exporter.pluginId} failed: ${errMsg(err)}`)
+      const msg = `[db-export] ${exporter.pluginId} failed: ${errMsg(err)}`
+      opts.log?.(msg)
+      // Nothing else reports an offered plugin's failure; its last export stays in place.
+      if (exporter instanceof OfferedFilesExporter) opts.warn?.(msg)
     }
   }
   return results

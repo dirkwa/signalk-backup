@@ -217,6 +217,29 @@ describe('runAllExports for other plugins', () => {
     expect(warnings[0]).toContain('broken')
   })
 
+  it('warns when a plugin fails after answering its detection', async () => {
+    let listings = 0
+    emit('tracks', {
+      ...filesOffer({ 'tracks.db': 'db-bytes' }),
+      getJson: () =>
+        listings++ === 0
+          ? Promise.resolve({ files: [{ name: 'tracks.db' }] })
+          : Promise.reject(new Error('stopped meanwhile'))
+    })
+    const warnings: string[] = []
+    const results = await runAllExports({
+      signalkConfigRoot: dir,
+      signalkBaseUrl: 'http://127.0.0.1:3000',
+      transportFor: (pluginId) => offers.transportFor(pluginId),
+      offeringPlugins: () => offers.offeringPlugins(),
+      warn: (m) => warnings.push(m),
+      enabled: { otherPlugins: true }
+    })
+
+    expect(results).toEqual([])
+    expect(warnings).toEqual(['[db-export] tracks failed: stopped meanwhile'])
+  })
+
   it('exports nothing while the setting is off', async () => {
     emit('tracks', filesOffer({ 'tracks.db': 'db-bytes' }))
     expect(await run(false)).toEqual([])
