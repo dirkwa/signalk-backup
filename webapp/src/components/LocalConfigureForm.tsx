@@ -18,6 +18,8 @@ interface Props {
   /** Called once a destination has been successfully configured. */
   onConfigured: () => void
   onError: (msg: string) => void
+  /** True when the plugin runs the backup server container itself. */
+  managedContainer: boolean
 }
 
 // Map a host-side path the user types (e.g. `/media/dirk/USB-SSD`) to
@@ -51,7 +53,7 @@ function hostPathToContainerPath(hostPath: string): string | null {
  * `/host-mnt`) and lets the user pick one. A manual host-path text
  * field is the escape hatch for paths that don't show up in discovery.
  */
-export function LocalConfigureForm({ onConfigured, onError }: Props) {
+export function LocalConfigureForm({ onConfigured, onError, managedContainer }: Props) {
   const [candidates, setCandidates] = useState<LocalCandidate[] | null>(null)
   const [scanning, setScanning] = useState(false)
   const [selected, setSelected] = useState<string>('')
@@ -182,6 +184,16 @@ export function LocalConfigureForm({ onConfigured, onError }: Props) {
             {scanning ? <Spinner size="sm" /> : 'Re-scan'}
           </Button>
         </div>
+        {managedContainer && (
+          // The container's /media and /mnt binds do not follow mounts made
+          // after it started (#178); until they do, only a container restart
+          // shows a drive plugged in later.
+          <small className="form-text text-muted">
+            A drive plugged in after the backup engine started does not appear here, not even after{' '}
+            <strong>Re-scan</strong> or a Signal K restart. Switch the Backup plugin off and on once
+            under <strong>Server → Plugin Config</strong>, then click <strong>Re-scan</strong>.
+          </small>
+        )}
       </FormGroup>
 
       {candidates !== null && candidates.length === 0 && (

@@ -230,6 +230,7 @@ export function Cloud() {
   const cloud = useApi(() => api.cloudStatus(), { intervalMs: cloudIntervalMs })
   const local = useApi(() => api.localStatus(), { intervalMs: 5000 })
   const smb = useApi(() => api.smbStatus(), { intervalMs: 5000 })
+  const pluginStatus = useApi(() => api.pluginStatus(), { intervalMs: 60000 })
   const [syncStartedAt, setSyncStartedAt] = useState<number | null>(null)
   useEffect(() => {
     const isSyncing = cloud.data?.syncing === true
@@ -512,6 +513,7 @@ export function Cloud() {
                           setSuccess('Local destination configured')
                         }}
                         onError={setError}
+                        managedContainer={pluginStatus.data?.container.managed === true}
                       />
                     </>
                   )}
