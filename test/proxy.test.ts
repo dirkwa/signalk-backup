@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import express from 'express'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { Readable } from 'node:stream'
 import request from 'supertest'
 import { registerProxy } from '../src/proxy.js'
@@ -222,9 +222,41 @@ describe('proxy', () => {
     })
 
     it('drops Expect, which fetch refuses to send', async () => {
-      const app = buildApp(() => upstreamUrl())
-      const res = await request(app).get('/api/health').set('expect', '100-continue')
-      expect(res.status).toBe(200)
+      // node:http, not supertest: superagent sends the headers as soon as it
+      // sets Expect, then throws setting the next one.
+      const server = buildApp(() => upstreamUrl()).listen(0, '127.0.0.1')
+      await new Promise<void>((r) =>
+        server.once('listening', () => {
+          r()
+        })
+      )
+      const addr = server.address()
+      if (typeof addr === 'string' || addr === null) throw new Error('proxy did not bind')
+      try {
+        const status = await new Promise<number | undefined>((resolve, reject) => {
+          httpRequest(
+            {
+              host: '127.0.0.1',
+              port: addr.port,
+              path: '/api/health',
+              headers: { expect: '100-continue' }
+            },
+            (res) => {
+              res.resume()
+              resolve(res.statusCode)
+            }
+          )
+            .on('error', reject)
+            .end()
+        })
+        expect(status).toBe(200)
+      } finally {
+        await new Promise<void>((r) =>
+          server.close(() => {
+            r()
+          })
+        )
+      }
     })
 
     it('rewrites Host to the upstream (does not leak the SignalK origin)', async () => {
