@@ -76,7 +76,7 @@ export default defineConfig(({ command }) => ({
     sourcemap: true,
     target: 'es2022',
     modulePreload: false,
-    rollupOptions: {
+    rolldownOptions: {
       // The remote's real entry (remoteEntry.js) is emitted by the federation
       // plugin; rolldown still needs an input of its own. Deliberately NOT
       // webapp/dev.html: that shell imports react-dom/client for its own

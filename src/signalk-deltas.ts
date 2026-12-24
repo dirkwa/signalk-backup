@@ -325,6 +325,15 @@ function evaluateStorageLow(s: DeltaEmitterState, event: BackupCompletedEvent): 
   // freeRatio between WARN and CLEAR with no prior alarm → no-op (hysteresis dead-band).
 }
 
+// Not server-api's Notification: its state and method are enums, and the
+// enum values exist only at run time in that package, a devDependency here.
+interface NotificationValue {
+  state: 'alert' | 'warn' | 'normal'
+  method: 'visual'[]
+  message: string
+  timestamp: string
+}
+
 function emitNotification(
   s: DeltaEmitterState,
   key: 'failed' | 'overdue' | 'storageLow',
@@ -333,6 +342,7 @@ function emitNotification(
   timestamp: string
 ): void {
   const path = `${NOTIF_BASE}.${key}`
+  const value: NotificationValue = { state, method: ['visual'], message, timestamp }
   s.app.handleMessage('signalk-backup', {
     context: `vessels.${s.app.selfId}` as never,
     updates: [
@@ -341,12 +351,7 @@ function emitNotification(
         values: [
           {
             path: path as never,
-            value: {
-              state,
-              method: ['visual'],
-              message,
-              timestamp
-            }
+            value
           }
         ]
       }
@@ -358,20 +363,17 @@ function emitNotification(
 function clearNotification(s: DeltaEmitterState, key: 'failed' | 'overdue' | 'storageLow'): void {
   if (!s.activeNotifications.has(key)) return
   const path = `${NOTIF_BASE}.${key}`
+  const now = new Date().toISOString()
+  const value: NotificationValue = { state: 'normal', method: [], message: 'OK', timestamp: now }
   s.app.handleMessage('signalk-backup', {
     context: `vessels.${s.app.selfId}` as never,
     updates: [
       {
-        timestamp: new Date().toISOString() as never,
+        timestamp: now as never,
         values: [
           {
             path: path as never,
-            value: {
-              state: 'normal',
-              method: [],
-              message: 'OK',
-              timestamp: new Date().toISOString()
-            }
+            value
           }
         ]
       }
