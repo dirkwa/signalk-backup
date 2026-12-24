@@ -61,9 +61,9 @@ function RestoreBanner({
           {completed && (
             <div className="small mt-1">
               <strong>Restart SignalK</strong> to use the restored settings. Settings you change
-              before that can overwrite them. If plugins are missing after the restart, for example
-              on a new computer, install one of them from the App Store: that brings back the
-              others.
+              before that can overwrite them. Backups leave out the installed plugins: if some are
+              missing after the restart, for example on a new computer, install one of them from the
+              App Store, and that brings back the others.
             </div>
           )}
           {status.error && <div className="small text-danger">Error: {status.error}</div>}
