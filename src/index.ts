@@ -30,6 +30,7 @@ import {
 import { resolveAutoTag } from './config/resolve-auto-tag.js'
 import { installServerVersion, pickServerUpdate } from './server-update.js'
 import { runAllExports } from './database-export/index.js'
+import { ExportOffers } from './database-export/offers.js'
 import { registerStagingRoutes } from './database-export/staging-routes.js'
 import { isHostRestoreRunning, registerHostRestoreRoutes } from './restore-host-write.js'
 import { startSignalKEmitter, stopSignalKEmitter } from './signalk-deltas.js'
@@ -115,6 +116,7 @@ export default function (app: BackupServerAPI): Plugin {
   let serverUpdateTimer: NodeJS.Timeout | null = null
   const { getPluginsList } = app as BackupServerAPI & { getPluginsList?: GetPluginsList }
   const uplinkReporter = new UplinkReporter({ app, target: () => client, getPluginsList })
+  const exportOffers = new ExportOffers()
   // Releases that would not start; the automatic updater skips them until Signal K restarts.
   const failedServerVersions = new Set<string>()
   // One install at a time: "Apply update" and the automatic updater both swap the container.
@@ -266,6 +268,7 @@ export default function (app: BackupServerAPI): Plugin {
       containerAddress = null
       stopServerUpdateTimer()
       uplinkReporter.stop()
+      exportOffers.start(app)
       // startSafely: SignalK does not await start(), and it demotes the
       // helper's `cancelled` error to debug so stopping mid-startup doesn't
       // leave "Startup failed: Operation cancelled" in the plugin error box.
@@ -284,6 +287,7 @@ export default function (app: BackupServerAPI): Plugin {
       stopDbExportTimer()
       stopServerUpdateTimer()
       uplinkReporter.stop()
+      exportOffers.stop()
       shutdownSmbDiscovery()
       client = null
       containerAddress = null
@@ -934,6 +938,7 @@ export default function (app: BackupServerAPI): Plugin {
     const results = await runAllExports({
       signalkConfigRoot: resolveSignalkConfigRoot(),
       signalkBaseUrl: resolveSignalkBaseUrl(),
+      transportFor: (pluginId) => exportOffers.transportFor(pluginId),
       log: (msg) => {
         app.debug(msg)
       },
