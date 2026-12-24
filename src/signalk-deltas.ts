@@ -220,12 +220,16 @@ function emitMetrics(s: DeltaEmitterState, event: BackupCompletedEvent): void {
   })
 }
 
+// Each value stands until the next run; Signal K 2.31-2.37 read only the timeout, 2.38+ the contract.
+const NEVER_STALE = { updateContract: 'event', timeout: 0 } as const
+
 function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
   return [
     {
       path: `${METRIC_BASE}.lastRunBytes`,
       value: {
         units: 'B',
+        ...NEVER_STALE,
         description: 'Size of the most recent scheduled backup',
         displayName: 'Last backup size'
       }
@@ -233,6 +237,7 @@ function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
     {
       path: `${METRIC_BASE}.lastRunTimestamp`,
       value: {
+        ...NEVER_STALE,
         description: 'When the most recent scheduled backup ran',
         displayName: 'Last backup'
       }
@@ -240,6 +245,7 @@ function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
     {
       path: `${METRIC_BASE}.lastStatus`,
       value: {
+        ...NEVER_STALE,
         description: 'Outcome of the most recent scheduled backup run',
         displayName: 'Backup status'
       }
@@ -247,6 +253,7 @@ function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
     {
       path: `${METRIC_BASE}.lastRunTier`,
       value: {
+        ...NEVER_STALE,
         description: 'Scheduler tier that produced the most recent run',
         displayName: 'Last backup tier'
       }
@@ -254,6 +261,7 @@ function metaSeed(): Array<{ path: string; value: Record<string, unknown> }> {
     {
       path: `${METRIC_BASE}.nextScheduledTimestamp`,
       value: {
+        ...NEVER_STALE,
         description: 'When the next scheduled backup is due (earliest of all tiers)',
         displayName: 'Next backup'
       }

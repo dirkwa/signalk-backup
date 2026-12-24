@@ -134,6 +134,20 @@ describe('emitMetrics', () => {
     expect(hasMeta2).toBe(false)
   })
 
+  it('declares every published metric path never stale', () => {
+    __test_only__.handleEvent(state, baseEvent())
+    const d = metricsDelta(setup.handleMessage)
+    const published = d.updates.flatMap((u) => (u.values ?? []).map((v) => v.path))
+    const meta = d.updates.flatMap((u) => u.meta ?? [])
+    expect(published.length).toBeGreaterThan(0)
+    for (const path of published) {
+      expect(meta.find((m) => m.path === path)?.value).toMatchObject({
+        updateContract: 'event',
+        timeout: 0
+      })
+    }
+  })
+
   it('nextScheduledTimestamp is the earliest of the three tiers', () => {
     __test_only__.handleEvent(
       state,
