@@ -16,12 +16,15 @@ import {
 import { api, ApiError, formatBytes, formatDate, type BackupMetadata } from '../api'
 import { useApi } from '../useApi'
 import { installLabel, sortInstalls, type CopyInstall } from './copy-installs'
+import { ACTIVE_HOST_STATES, ACTIVE_PARTIAL_STATES } from './PartialRestoreBanner'
 import { ACTIVE_RESTORE_STATES, confirmRestore, RestoreBanner } from './RestoreBanner'
 
 /** Restores from the copy at the connected destination, also one that another server left there. */
 export function CopyRestore() {
   const copy = useApi(() => api.copyStatus())
   const restore = useApi(() => api.restoreStatus(), { intervalMs: 2000 })
+  const partial = useApi(() => api.restorePartialStatus(), { intervalMs: 2000 })
+  const host = useApi(() => api.restorePartialHostStatus(), { intervalMs: 2000 })
   const [installs, setInstalls] = useState<CopyInstall[] | null>(null)
   const [folder, setFolder] = useState('')
   const [password, setPassword] = useState('')
@@ -111,6 +114,10 @@ export function CopyRestore() {
   }
 
   const restoring = restore.data !== null && ACTIVE_RESTORE_STATES.has(restore.data.state)
+  const otherRestore =
+    (partial.data !== null && ACTIVE_PARTIAL_STATES.has(partial.data.state)) ||
+    (host.data !== null && ACTIVE_HOST_STATES.has(host.data.state))
+  const locked = busy !== null || restoring || otherRestore
 
   return (
     <Card className="mb-3">
@@ -133,6 +140,15 @@ export function CopyRestore() {
               <RestoreBanner status={restore.data} onReset={() => void onDismiss()} />
             )}
 
+            {copy.error && (
+              <Alert color="danger" className="d-flex justify-content-between align-items-center">
+                {copy.error}
+                <Button size="sm" color="danger" outline onClick={copy.refresh}>
+                  Retry
+                </Button>
+              </Alert>
+            )}
+
             {error && (
               <Alert
                 color="danger"
@@ -148,7 +164,7 @@ export function CopyRestore() {
               <Button
                 color={installs?.length ? 'secondary' : 'primary'}
                 outline={!!installs?.length}
-                disabled={busy !== null || restoring || !copy.data}
+                disabled={locked || !copy.data}
                 onClick={() => void onSearch()}
               >
                 {busy === 'search' ? <Spinner size="sm" /> : 'Look for backups'}
@@ -201,7 +217,7 @@ export function CopyRestore() {
                     The one set on that server. Leave it empty if none was set there.
                   </small>
                 </FormGroup>
-                <Button color="primary" type="submit" disabled={busy !== null || restoring}>
+                <Button color="primary" type="submit" disabled={locked}>
                   {busy === 'open' ? (
                     <>
                       <Spinner size="sm" /> Opening the copy…
@@ -259,7 +275,7 @@ export function CopyRestore() {
                               color="warning"
                               outline
                               size="sm"
-                              disabled={busy !== null || restoring}
+                              disabled={locked}
                               onClick={() => void onRestore(b)}
                             >
                               Restore
