@@ -324,7 +324,8 @@ function FolderNode({
                 >
                   Download
                   {entry.isDir && (
-                    <Badge color="light" className="text-dark ms-1">
+                    // The admin UI positions .btn .badge absolutely, for its own notification dots.
+                    <Badge color="light" className="text-dark ms-1 position-static">
                       ZIP
                     </Badge>
                   )}
