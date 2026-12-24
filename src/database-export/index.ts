@@ -53,37 +53,43 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
   await mkdir(stagingRoot, { recursive: true })
 
   const enabled = opts.enabled ?? {}
-  const exporters: DatabaseExporter[] = []
+  // Whether each exporter reads in process, as chosen here, so its warning names the way it was asked.
+  const exporters: { exporter: DatabaseExporter; inProcess: boolean }[] = []
+  const add = (
+    pluginId: string,
+    make: (transport: ExportTransport | undefined) => DatabaseExporter
+  ): void => {
+    const transport = opts.transportFor?.(pluginId)
+    exporters.push({ exporter: make(transport), inProcess: transport !== undefined })
+  }
   if (enabled.questdb === true) {
-    exporters.push(
-      new QuestDBExporter({
-        signalkBaseUrl: opts.signalkBaseUrl,
-        transport: opts.transportFor?.('signalk-questdb'),
-        log: opts.log
-      })
+    add(
+      'signalk-questdb',
+      (transport) =>
+        new QuestDBExporter({ signalkBaseUrl: opts.signalkBaseUrl, transport, log: opts.log })
     )
   }
   if (enabled.grafana === true) {
-    exporters.push(
-      new GrafanaExporter({
-        signalkBaseUrl: opts.signalkBaseUrl,
-        transport: opts.transportFor?.('signalk-grafana'),
-        log: opts.log
-      })
+    add(
+      'signalk-grafana',
+      (transport) =>
+        new GrafanaExporter({ signalkBaseUrl: opts.signalkBaseUrl, transport, log: opts.log })
     )
   }
   if (enabled.signalkDatabase === true) {
-    exporters.push(
-      new SignalKDatabaseExporter({
-        signalkBaseUrl: opts.signalkBaseUrl,
-        transport: opts.transportFor?.('signalk-database'),
-        log: opts.log
-      })
+    add(
+      'signalk-database',
+      (transport) =>
+        new SignalKDatabaseExporter({
+          signalkBaseUrl: opts.signalkBaseUrl,
+          transport,
+          log: opts.log
+        })
     )
   }
 
   const results: ExportResult[] = []
-  for (const exporter of exporters) {
+  for (const { exporter, inProcess } of exporters) {
     // A throwing detect() must not strand the exporters queued behind it.
     let detected: boolean
     try {
@@ -93,7 +99,7 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
       continue
     }
     if (!detected) {
-      const warning = opts.transportFor?.(exporter.pluginId)
+      const warning = inProcess
         ? `${exporter.pluginId} export is enabled but the plugin did not answer — ` +
           `nothing was exported. Check that the plugin is enabled and running.`
         : `${exporter.pluginId} export is enabled but the plugin did not respond at ` +

@@ -149,6 +149,25 @@ describe('runAllExports with an in-process offer', () => {
     expect(written).toBe('sqlite-bytes')
   })
 
+  it('names the way the plugin was asked, even if its offer changes meanwhile', async () => {
+    const offer = {
+      ...databaseOffer(),
+      getJson: () => Promise.reject(new Error('signalk-database is not running'))
+    }
+    let asked = 0
+    const warnings: string[] = []
+    await runAllExports({
+      signalkConfigRoot: dir,
+      signalkBaseUrl: 'http://127.0.0.1:3000',
+      transportFor: () => (asked++ === 0 ? offer : undefined),
+      warn: (m) => warnings.push(m),
+      enabled: { signalkDatabase: true }
+    })
+
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('did not answer')
+  })
+
   it('says the plugin did not answer when its offer fails', async () => {
     const offer = {
       ...databaseOffer(),

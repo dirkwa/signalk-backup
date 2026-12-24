@@ -8,10 +8,17 @@ import type { ExportRequestOptions, ExportTransport } from './transport.js'
 export const EXPORT_OFFERS_PROPERTY = 'signalk-backup:exporters'
 const SUPPORTED_API_VERSION = 1
 
-interface ExportOffer {
-  apiVersion: number
+/**
+ * What a plugin emits under EXPORT_OFFERS_PROPERTY; docs/export-offers.md
+ * says how to offer it.
+ */
+export interface BackupExportOffer {
+  apiVersion: 1
+  /** The emitting plugin's own id; an offer naming another plugin is ignored. */
   pluginId: string
+  /** The JSON body the plugin's `/api/full-export/<path>` route answers. */
   getJson(path: readonly string[], opts: ExportRequestOptions): Promise<unknown>
+  /** The body that route answers, as a stream. */
   getStream(path: readonly string[], opts: ExportRequestOptions): Promise<Readable>
 }
 
@@ -19,7 +26,7 @@ export interface PropertyValuesApp {
   onPropertyValues(name: string, cb: (values: unknown[]) => void): () => void
 }
 
-function isOffer(value: unknown, setter: unknown): value is ExportOffer {
+function isOffer(value: unknown, setter: unknown): value is BackupExportOffer {
   if (!value || typeof value !== 'object') return false
   const o = value as Record<string, unknown>
   return (
@@ -34,13 +41,13 @@ function isOffer(value: unknown, setter: unknown): value is ExportOffer {
 
 /** The offers made since Signal K started, the latest per plugin; follows one subscription from start() to stop(). */
 export class ExportOffers {
-  private offers = new Map<string, ExportOffer>()
+  private offers = new Map<string, BackupExportOffer>()
   private unsubscribe: (() => void) | null = null
 
   start(app: PropertyValuesApp): void {
     this.stop()
     this.unsubscribe = app.onPropertyValues(EXPORT_OFFERS_PROPERTY, (values) => {
-      const offers = new Map<string, ExportOffer>()
+      const offers = new Map<string, BackupExportOffer>()
       for (const pv of values) {
         if (!pv || typeof pv !== 'object') continue
         const { value, setter } = pv as { value?: unknown; setter?: unknown }

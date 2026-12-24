@@ -4,20 +4,7 @@ A plugin whose data should not be copied as live files (a database it holds open
 
 ## The offer
 
-Emit it with `app.emitPropertyValue` under the name `signalk-backup:exporters`:
-
-```ts
-interface BackupExportOffer {
-  apiVersion: 1
-  // Your plugin id. An offer whose pluginId is not the id of the plugin emitting it is ignored.
-  pluginId: string
-  getJson(path: readonly string[], opts: { signal: AbortSignal }): Promise<unknown>
-  getStream(
-    path: readonly string[],
-    opts: { signal: AbortSignal; query?: Readonly<Record<string, string>> }
-  ): Promise<Readable>
-}
-```
+Emit a `BackupExportOffer` ([src/database-export/offers.ts](../src/database-export/offers.ts), the authoritative definition) with `app.emitPropertyValue` under the name `signalk-backup:exporters`. Its `pluginId` is your plugin's own id; an offer naming another plugin is ignored.
 
 `path` holds the segments that follow `/plugins/<id>/api/full-export/` in the plugin's HTTP routes, unencoded, and `query` its query parameters. Each function answers what that route answers: `getJson` its JSON body, `getStream` its body as a Node `Readable`. Reject with an `Error` where the route answers an error status.
 
