@@ -880,7 +880,9 @@ export default function (app: BackupServerAPI): Plugin {
     app.setPluginStatus(`Connected to external backup-server at ${url}`)
     startSignalKEmitter(app, url, { emitSignalKDeltas: settings.emitSignalKDeltas })
     uplinkReporter.start()
-    if (anyExportEnabled(settings.databaseExport)) {
+    // Not otherPlugins: it is on by default, and the note would then show for every external setup.
+    const { questdb, grafana, signalkDatabase } = settings.databaseExport
+    if (questdb || grafana || signalkDatabase) {
       app.setPluginStatus(
         `Connected to external backup-server. Note: database export ` +
           `requires managed-container mode and was skipped.`

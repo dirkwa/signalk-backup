@@ -108,7 +108,7 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
       const transport = opts.transportFor?.(pluginId)
       if (DEDICATED_EXPORTERS.has(pluginId) || !transport) continue
       exporters.push({
-        exporter: new OfferedFilesExporter(pluginId, transport, opts.log),
+        exporter: new OfferedFilesExporter(pluginId, transport, { log: opts.log, warn: opts.warn }),
         inProcess: true
       })
     }

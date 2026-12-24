@@ -24,12 +24,12 @@ Any plugin in the process can read the offer and call it. That gives it nothing 
 
 ## Any other plugin
 
-A plugin with no exporter of its own in signalk-backup offers files, staged as they are under `database-exports/<pluginId>/` when **Export other plugins that offer their data for backup** is on:
+A plugin with no exporter of its own in signalk-backup offers files, staged as they are under `database-exports/<pluginId>/` when **Export other plugins that offer their data for backup** is on (the default):
 
-- `getJson(['files'])` → `{ files: [{ name: string }] }`. Names are single path segments of letters, digits, `.`, `_` and `-`.
+- `getJson(['files'])` → `{ files: [{ name: string, bytes?: number }] }`. Names are single path segments of letters, digits, `.`, `_` and `-`. `bytes` is the size you expect the file to have; a file that would leave too little free disk space is not staged.
 - `getStream(['files', name])` → the file.
 
-A file is replaced only once its new copy has been read whole, and a file no longer listed is removed. Reject `getJson` while the data cannot be exported (the plugin is stopped, say): signalk-backup then keeps the files it has. SignalK/tracks offers `tracks.db` this way.
+A file is replaced only once its new copy has been read whole, and a file no longer listed is removed. A file that fails, or would leave too little free disk space, keeps its last copy and gives a warning; the rest of the backup goes on. Reject `getJson` while the data cannot be exported (the plugin is stopped, say): signalk-backup then keeps the files it has. SignalK/tracks offers `tracks.db` this way.
 
 ## Versions
 

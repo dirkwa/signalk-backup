@@ -26,6 +26,13 @@ function filesOffer(files: Record<string, string>, pluginId = 'tracks') {
   return { apiVersion: 1, pluginId, ...transport, requested }
 }
 
+const GIB = 1024 ** 3
+const disk = (freeBytes: number, totalBytes = 64 * GIB) => ({
+  statfs: () =>
+    Promise.resolve({ bavail: freeBytes / 4096, bsize: 4096, blocks: totalBytes / 4096 })
+})
+const roomy = disk(32 * GIB)
+
 describe('OfferedFilesExporter', () => {
   let dir: string
 
@@ -38,7 +45,7 @@ describe('OfferedFilesExporter', () => {
 
   it('stages every file the plugin lists', async () => {
     const offer = filesOffer({ 'tracks.db': 'db-bytes', 'notes.json': '{}' })
-    const result = await new OfferedFilesExporter('tracks', offer).exportAll(dir)
+    const result = await new OfferedFilesExporter('tracks', offer, roomy).exportAll(dir)
 
     expect(result.tables.map((t) => t.table)).toEqual(['tracks.db', 'notes.json'])
     expect(result.totalBytes).toBe(10)
@@ -51,7 +58,7 @@ describe('OfferedFilesExporter', () => {
 
   it('skips names that would leave the staging dir', async () => {
     const offer = filesOffer({ '../settings.json': 'x', '..': 'x', 'a.partial': 'x', 'ok.db': 'y' })
-    const result = await new OfferedFilesExporter('tracks', offer).exportAll(dir)
+    const result = await new OfferedFilesExporter('tracks', offer, roomy).exportAll(dir)
 
     expect(result.tables.map((t) => t.table)).toEqual(['ok.db'])
     expect(await readdir(dir)).toEqual(['ok.db'])
@@ -60,7 +67,9 @@ describe('OfferedFilesExporter', () => {
   it('removes files the plugin no longer lists', async () => {
     await writeFile(join(dir, 'old.db'), 'stale')
     await mkdir(join(dir, 'old-dir'))
-    await new OfferedFilesExporter('tracks', filesOffer({ 'tracks.db': 'new' })).exportAll(dir)
+    await new OfferedFilesExporter('tracks', filesOffer({ 'tracks.db': 'new' }), roomy).exportAll(
+      dir
+    )
 
     expect(await readdir(dir)).toEqual(['tracks.db'])
   })
@@ -71,7 +80,7 @@ describe('OfferedFilesExporter', () => {
       getJson: () => Promise.reject(new Error('tracks are not being recorded')),
       getStream: () => Promise.reject(new Error('unreachable'))
     }
-    const exporter = new OfferedFilesExporter('tracks', transport)
+    const exporter = new OfferedFilesExporter('tracks', transport, roomy)
 
     expect(await exporter.detect()).toBe(false)
     await expect(exporter.exportAll(dir)).rejects.toThrow('not being recorded')
@@ -85,11 +94,49 @@ describe('OfferedFilesExporter', () => {
       getJson: (path, opts) => offer.getJson(path, opts),
       getStream: () => Promise.resolve(Readable.from(errorAfterFirstChunk()))
     }
-    const result = await new OfferedFilesExporter('tracks', failing).exportAll(dir)
+    const result = await new OfferedFilesExporter('tracks', failing, roomy).exportAll(dir)
 
     expect(result.tables).toEqual([])
     expect(await readdir(dir)).toEqual(['tracks.db'])
     expect(await readFile(join(dir, 'tracks.db'), 'utf8')).toBe('last good')
+  })
+})
+
+describe('OfferedFilesExporter on a nearly full disk', () => {
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'sk-backup-offered-'))
+  })
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const sized = (bytes: number): ExportTransport => ({
+    getJson: () => Promise.resolve({ files: [{ name: 'tracks.db', bytes }] }),
+    getStream: () => Promise.resolve(Readable.from([Buffer.from('new')]))
+  })
+
+  it('keeps the last copy and warns when the file would leave too little space', async () => {
+    await writeFile(join(dir, 'tracks.db'), 'last good')
+    const warnings: string[] = []
+    const exporter = new OfferedFilesExporter('tracks', sized(2 * GIB), {
+      ...disk(3 * GIB),
+      warn: (m) => warnings.push(m)
+    })
+    const result = await exporter.exportAll(dir)
+
+    expect(result.tables).toEqual([])
+    expect(await readFile(join(dir, 'tracks.db'), 'utf8')).toBe('last good')
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('not enough free disk space')
+  })
+
+  it('stages the file when enough space is left', async () => {
+    const exporter = new OfferedFilesExporter('tracks', sized(1 * GIB), disk(8 * GIB))
+    const result = await exporter.exportAll(dir)
+
+    expect(result.tables.map((t) => t.table)).toEqual(['tracks.db'])
   })
 })
 
@@ -147,6 +194,27 @@ describe('runAllExports for other plugins', () => {
   it('leaves plugins with an exporter of their own to it', async () => {
     emit('signalk-database', filesOffer({ 'x.db': 'x' }, 'signalk-database'))
     expect(await run(true)).toEqual([])
+  })
+
+  it('warns about a failing plugin and goes on with the others', async () => {
+    emit('broken', {
+      ...filesOffer({}, 'broken'),
+      getJson: () => Promise.reject(new Error('stopped'))
+    })
+    emit('tracks', filesOffer({ 'tracks.db': 'db-bytes' }))
+    const warnings: string[] = []
+    const results = await runAllExports({
+      signalkConfigRoot: dir,
+      signalkBaseUrl: 'http://127.0.0.1:3000',
+      transportFor: (pluginId) => offers.transportFor(pluginId),
+      offeringPlugins: () => offers.offeringPlugins(),
+      warn: (m) => warnings.push(m),
+      enabled: { otherPlugins: true }
+    })
+
+    expect(results.map((r) => r.pluginId)).toEqual(['tracks'])
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('broken')
   })
 
   it('exports nothing while the setting is off', async () => {

@@ -21,7 +21,7 @@ describe('SCHEMA_DEFAULTS merge', () => {
     expect(merged.imageTag).toBe('auto')
     expect(merged.externalUrl).toBe('')
     expect(merged.databaseExport.questdb).toBe(false)
-    expect(merged.databaseExport.otherPlugins).toBe(false)
+    expect(merged.databaseExport.otherPlugins).toBe(true)
     expect(merged.databaseExport.intervalMinutes).toBe(60)
   })
 
@@ -47,7 +47,7 @@ describe('SCHEMA_DEFAULTS merge', () => {
 
 describe('anyExportEnabled', () => {
   it('counts the export of other plugins as an enabled export', () => {
-    const off = SCHEMA_DEFAULTS.databaseExport
+    const off = { ...SCHEMA_DEFAULTS.databaseExport, otherPlugins: false }
     expect(anyExportEnabled(undefined)).toBe(false)
     expect(anyExportEnabled(off)).toBe(false)
     expect(anyExportEnabled({ ...off, otherPlugins: true })).toBe(true)

@@ -93,7 +93,7 @@ export const SCHEMA_DEFAULTS: Config = {
     questdb: false,
     grafana: false,
     signalkDatabase: false,
-    otherPlugins: false,
+    otherPlugins: true,
     intervalMinutes: 60
   }
 }
