@@ -2,7 +2,7 @@
 
 import { createWriteStream } from 'node:fs'
 import { rename, unlink } from 'node:fs/promises'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
 export interface ExportRequestOptions {
@@ -51,12 +51,27 @@ export function httpTransport(
   }
 }
 
+function limitTo(maxBytes: number): Transform {
+  let seen = 0
+  return new Transform({
+    transform(chunk: Buffer | string, _encoding, done) {
+      seen += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
+      if (seen > maxBytes) done(new Error(`larger than the ${maxBytes} bytes there is room for`))
+      else done(null, chunk)
+    }
+  })
+}
+
 // Failed writes unlink the partial so half-written data can't slip into the next snapshot.
-export async function atomicWrite(source: Readable, finalPath: string): Promise<number> {
+export async function atomicWrite(
+  source: Readable,
+  finalPath: string,
+  maxBytes = Number.POSITIVE_INFINITY
+): Promise<number> {
   const partialPath = `${finalPath}.partial`
   const sink = createWriteStream(partialPath)
   try {
-    await pipeline(source, sink)
+    await pipeline(source, limitTo(maxBytes), sink)
     await rename(partialPath, finalPath)
     // What reached the file, whatever chunks the source produced.
     return sink.bytesWritten

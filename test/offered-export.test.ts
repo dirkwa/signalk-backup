@@ -132,6 +132,34 @@ describe('OfferedFilesExporter on a nearly full disk', () => {
     expect(warnings[0]).toContain('not enough free disk space')
   })
 
+  const MIB = 1024 * 1024
+  const streaming = (bytes?: number): ExportTransport => ({
+    getJson: () =>
+      Promise.resolve({
+        files: [bytes === undefined ? { name: 'tracks.db' } : { name: 'tracks.db', bytes }]
+      }),
+    getStream: () => Promise.resolve(Readable.from([Buffer.alloc(60), Buffer.alloc(60)]))
+  })
+
+  it.each([
+    ['leaves its size out', undefined],
+    ['understates its size', 5]
+  ])('stops a file that %s once it would eat into the reserve', async (_case, bytes) => {
+    await writeFile(join(dir, 'tracks.db'), 'last good')
+    const warnings: string[] = []
+    const exporter = new OfferedFilesExporter('tracks', streaming(bytes), {
+      ...disk(512 * MIB + 100, GIB),
+      warn: (m) => warnings.push(m)
+    })
+    const result = await exporter.exportAll(dir)
+
+    expect(result.tables).toEqual([])
+    expect(await readFile(join(dir, 'tracks.db'), 'utf8')).toBe('last good')
+    expect(await readdir(dir)).toEqual(['tracks.db'])
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('larger than the 100 bytes there is room for')
+  })
+
   it('stages the file when enough space is left', async () => {
     const exporter = new OfferedFilesExporter('tracks', sized(1 * GIB), disk(8 * GIB))
     const result = await exporter.exportAll(dir)

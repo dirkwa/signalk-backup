@@ -73,11 +73,12 @@ export class OfferedFilesExporter implements DatabaseExporter {
     let totalBytes = 0
     for (const { name, bytes: expected } of files) {
       try {
-        await this.assertRoomFor(stagingDir, expected ?? 0)
+        const room = await this.roomFor(stagingDir, expected ?? 0)
         const source = await this.transport.getStream(['files', name], {
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
         })
-        const bytes = await atomicWrite(source, join(stagingDir, name))
+        // A size the plugin left out or understated must not eat the reserve either.
+        const bytes = await atomicWrite(source, join(stagingDir, name), room)
         this.log(`wrote ${name} (${bytes} bytes)`)
         exports.push({
           table: name,
@@ -101,13 +102,16 @@ export class OfferedFilesExporter implements DatabaseExporter {
     }
   }
 
-  private async assertRoomFor(stagingDir: string, bytes: number): Promise<void> {
+  /** The bytes a file may take without eating into the reserve; throws when `expected` is more. */
+  private async roomFor(stagingDir: string, expected: number): Promise<number> {
     const fs = await this.statfs(stagingDir)
     const free = fs.bavail * fs.bsize
     const reserve = Math.max(MIN_FREE_BYTES, fs.blocks * fs.bsize * MIN_FREE_SHARE)
-    if (free - bytes < reserve) {
-      throw new Error(`not enough free disk space (${free} bytes free, ${bytes} needed)`)
+    const room = free - reserve
+    if (expected > room) {
+      throw new Error(`not enough free disk space (${free} bytes free, ${expected} needed)`)
     }
+    return Math.max(room, 0)
   }
 
   private async fetchFiles(timeoutMs: number): Promise<OfferedFile[]> {
