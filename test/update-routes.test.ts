@@ -83,6 +83,7 @@ function makeApp(dataDir: string) {
       cb(null)
     }),
     getDataDirPath: () => dataDir,
+    onPropertyValues: () => () => undefined,
     subscriptionmanager: fakeSubscriptions(),
     handleMessage: vi.fn()
   }

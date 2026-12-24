@@ -1,8 +1,9 @@
 /**
  * Database export orchestrator.
  *
- * Plugin-side counterpart to docs/v0.2-database-backup-design.md. The
- * exporter pulls data via the source plugin's HTTP route on the SignalK
+ * Plugin-side counterpart to docs/v0.2-database-backup-design.md. Each
+ * exporter reads the source plugin's export in process when the plugin
+ * offers it (offers.ts), otherwise over its HTTP route on the SignalK
  * server itself — no container exec or shared filesystems involved.
  *
  * Supports QuestDB and Grafana. InfluxDB is intentionally out of scope
@@ -15,6 +16,7 @@ import { GrafanaExporter } from './grafana.js'
 import { QuestDBExporter } from './questdb.js'
 import { SignalKDatabaseExporter } from './signalk-database.js'
 import type { DatabaseExporter, ExportResult } from './types.js'
+import type { ExportTransport } from './transport.js'
 import { errMsg } from '../errors.js'
 
 const PLUGIN_ID = 'signalk-backup'
@@ -30,6 +32,8 @@ export interface ExportOrchestratorOptions {
   // Operator-visible sink: an enabled export that produced nothing must not be
   // debug-only, which made a dead base URL look like "working fine" (#90).
   warn?: (msg: string) => void
+  /** The in-process transport a plugin offers, if any; without one the exporter uses loopback HTTP. */
+  transportFor?: (pluginId: string) => ExportTransport | undefined
   // Missing key = disabled, matching SCHEMA_DEFAULTS.databaseExport.
   enabled?: { questdb?: boolean; grafana?: boolean; signalkDatabase?: boolean }
 }
@@ -54,6 +58,7 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
     exporters.push(
       new QuestDBExporter({
         signalkBaseUrl: opts.signalkBaseUrl,
+        transport: opts.transportFor?.('signalk-questdb'),
         log: opts.log
       })
     )
@@ -62,6 +67,7 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
     exporters.push(
       new GrafanaExporter({
         signalkBaseUrl: opts.signalkBaseUrl,
+        transport: opts.transportFor?.('signalk-grafana'),
         log: opts.log
       })
     )
@@ -70,6 +76,7 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
     exporters.push(
       new SignalKDatabaseExporter({
         signalkBaseUrl: opts.signalkBaseUrl,
+        transport: opts.transportFor?.('signalk-database'),
         log: opts.log
       })
     )
@@ -86,10 +93,14 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
       continue
     }
     if (!detected) {
-      const warning =
-        `${exporter.pluginId} export is enabled but the plugin did not respond at ` +
-        `${opts.signalkBaseUrl} — nothing was exported. Check that the plugin is ` +
-        `installed and enabled, and that this is the URL SignalK actually listens on.`
+      const warning = opts.transportFor?.(exporter.pluginId)
+        ? `${exporter.pluginId} export is enabled but the plugin did not answer — ` +
+          `nothing was exported. Check that the plugin is enabled and running.`
+        : `${exporter.pluginId} export is enabled but the plugin did not respond at ` +
+          `${opts.signalkBaseUrl} — nothing was exported. Check that the plugin is ` +
+          `installed and enabled, and that this is the URL SignalK actually listens on. ` +
+          `With security on, update ${exporter.pluginId}: versions that do not offer ` +
+          `their export in process can only be reached when read-only access is allowed.`
       opts.warn?.(`[db-export] ${warning}`)
       opts.log?.(`[db-export] skipping ${exporter.pluginId} (detect failed)`)
       continue
