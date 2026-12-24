@@ -23,6 +23,7 @@ import {
 } from '../api'
 import { useApi } from '../useApi'
 import { CloudSyncProgress } from '../components/CloudSyncProgress'
+import { CopyRestore } from '../components/CopyRestore'
 import { LocalConfigureForm } from '../components/LocalConfigureForm'
 import { SmbConnectForm } from '../components/SmbConnectForm'
 
@@ -656,6 +657,8 @@ export function Cloud() {
           </CardBody>
         </Card>
       )}
+
+      {cloud.data?.connected && <CopyRestore key={cloud.data.provider} />}
     </>
   )
 }
