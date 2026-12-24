@@ -30,7 +30,6 @@ export function CopyRestore() {
   const [password, setPassword] = useState('')
   const [backups, setBackups] = useState<BackupMetadata[] | null>(null)
   const [busy, setBusy] = useState<'search' | 'open' | 'start' | null>(null)
-  const [started, setStarted] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
@@ -94,7 +93,6 @@ export function CopyRestore() {
       await api.copyRestore(b.id)
       // From here on the backup server closes the copy, once it has read the backup.
       openRef.current = false
-      setStarted(true)
       setBackups(null)
       setInstalls(null)
       restore.refresh()
@@ -104,7 +102,6 @@ export function CopyRestore() {
   const onDismiss = (): Promise<void> =>
     run('start', async () => {
       await api.resetRestoreState()
-      setStarted(false)
       restore.refresh()
     })
 
@@ -136,7 +133,7 @@ export function CopyRestore() {
           </Alert>
         ) : (
           <>
-            {restore.data && (started || restoring) && (
+            {restore.data && (
               <RestoreBanner status={restore.data} onReset={() => void onDismiss()} />
             )}
 
