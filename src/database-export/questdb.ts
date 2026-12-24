@@ -1,12 +1,9 @@
 /**
- * QuestDB exporter — pulls data via signalk-questdb's HTTP route.
+ * QuestDB exporter — pulls data from signalk-questdb's full-export data:
+ *   tables → { tables: [...] }
+ *   <table>?from=&to= → parquet stream
  *
- * The signalk-questdb plugin exposes:
- *   GET /plugins/signalk-questdb/api/full-export/tables → { tables: [...] }
- *   GET /plugins/signalk-questdb/api/full-export/<table>?from=&to= → parquet stream
- *
- * Both are served by SignalK in-process, so we reach them via plain HTTP
- * over loopback. No container exec, no shared filesystem ownership issues.
+ * reached through an ExportTransport (see transport.ts).
  *
  * For each table we partition the export by ISO week into one parquet
  * file per week. Closed weeks become byte-identical across export cycles
@@ -18,13 +15,12 @@
  * mid-export never sees a half-written parquet.
  */
 
-import { mkdir, rename, unlink } from 'node:fs/promises'
-import { createWriteStream, existsSync } from 'node:fs'
-import { pipeline } from 'node:stream/promises'
-import { Readable } from 'node:stream'
+import { mkdir, rename } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseExporter, ExportResult, TableExport } from './types.js'
 import { errMsg } from '../errors.js'
+import { atomicWrite, httpTransport, type ExportTransport } from './transport.js'
 import {
   weekStartUtc,
   weekEndUtc,
@@ -45,6 +41,7 @@ import {
 const QUESTDB_PLUGIN_ID = 'signalk-questdb'
 const DEFAULT_SIGNALK_BASE = 'http://127.0.0.1:3000'
 const FETCH_TIMEOUT_MS = 600_000
+const LIST_TIMEOUT_MS = 10_000
 const SAFE_TABLE_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
 /** Closed weeks within this many cycles still get re-exported (late-arrival absorption). */
@@ -55,6 +52,8 @@ export interface QuestDBExporterOptions {
   log?: (msg: string) => void
   /** Override fetch (tests). */
   fetch?: typeof fetch
+  /** Reach the plugin some other way than loopback HTTP. */
+  transport?: ExportTransport
   /** Override "now" (tests). */
   now?: () => Date
 }
@@ -62,13 +61,13 @@ export interface QuestDBExporterOptions {
 export class QuestDBExporter implements DatabaseExporter {
   readonly pluginId = QUESTDB_PLUGIN_ID
 
-  private readonly baseUrl: string
-  private readonly fetchImpl: typeof fetch
+  private readonly transport: ExportTransport
   private readonly nowImpl: () => Date
 
   constructor(opts: QuestDBExporterOptions = {}) {
-    this.baseUrl = (opts.signalkBaseUrl ?? DEFAULT_SIGNALK_BASE).replace(/\/$/, '')
-    this.fetchImpl = opts.fetch ?? fetch
+    this.transport =
+      opts.transport ??
+      httpTransport(opts.signalkBaseUrl ?? DEFAULT_SIGNALK_BASE, this.pluginId, opts.fetch ?? fetch)
     this.nowImpl = opts.now ?? (() => new Date())
     this.log = (msg: string) => opts.log?.(`[questdb-export] ${msg}`)
   }
@@ -116,13 +115,10 @@ export class QuestDBExporter implements DatabaseExporter {
   // ---------------------------------------------------------------------
 
   private async listTables(): Promise<string[]> {
-    const url = `${this.baseUrl}/plugins/${this.pluginId}/api/full-export/tables`
-    const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(10_000) })
-    if (!res.ok) {
-      throw new Error(`tables HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`)
-    }
-    const body = (await res.json()) as { tables?: unknown }
-    if (!Array.isArray(body.tables)) {
+    const body = (await this.transport.getJson(['tables'], {
+      signal: AbortSignal.timeout(LIST_TIMEOUT_MS)
+    })) as { tables?: unknown } | null
+    if (!body || !Array.isArray(body.tables)) {
       throw new Error(`tables response missing 'tables' array`)
     }
     const out: string[] = []
@@ -260,44 +256,14 @@ export class QuestDBExporter implements DatabaseExporter {
     tableDir: string,
     filename: string
   ): Promise<{ bytes: number }> {
-    const from = weekStartUtc(week).toISOString()
-    const to = weekEndUtc(week).toISOString()
-    const url = new URL(`${this.baseUrl}/plugins/${this.pluginId}/api/full-export/${table}`)
-    url.searchParams.set('from', from)
-    url.searchParams.set('to', to)
-
-    const finalPath = join(tableDir, filename)
-    const tempPath = `${finalPath}.partial`
-
-    const res = await this.fetchImpl(url.toString(), {
+    const source = await this.transport.getStream([table], {
+      query: {
+        from: weekStartUtc(week).toISOString(),
+        to: weekEndUtc(week).toISOString()
+      },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
     })
-    if (!res.ok || !res.body) {
-      throw new Error(
-        `HTTP ${res.status} for ${filename}: ${(await res.text().catch(() => '')).slice(0, 200)}`
-      )
-    }
-
-    const out = createWriteStream(tempPath)
-    let bytes = 0
-    const reader = Readable.fromWeb(res.body as never)
-    reader.on('data', (chunk: Buffer) => {
-      bytes += chunk.length
-    })
-    try {
-      await pipeline(reader, out)
-    } catch (err) {
-      await unlink(tempPath).catch(() => undefined)
-      throw err
-    }
-
-    try {
-      await rename(tempPath, finalPath)
-    } catch (err) {
-      // Rename can fail (cross-device, permissions) — clean up the orphan so it doesn't accumulate.
-      await unlink(tempPath).catch(() => undefined)
-      throw err
-    }
+    const bytes = await atomicWrite(source, join(tableDir, filename))
     return { bytes }
   }
 }

@@ -1,16 +1,16 @@
-// Mirrors the Grafana exporter: pulls signalk-database's /api/full-export/{databases,<id>} over loopback and stages one db.sqlite per consumer-plugin into kopia's snapshot tree.
+// Mirrors the Grafana exporter: pulls signalk-database's full-export {databases,<id>} through an ExportTransport and stages one db.sqlite per consumer-plugin into kopia's snapshot tree.
 
-import { mkdir, rename, rm, unlink } from 'node:fs/promises'
-import { createWriteStream } from 'node:fs'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
+import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseExporter, ExportResult, TableExport } from './types.js'
 import { errMsg } from '../errors.js'
+import { atomicWrite, httpTransport, type ExportTransport } from './transport.js'
 
 const SIGNALK_DATABASE_PLUGIN_ID = 'signalk-database'
 const DEFAULT_SIGNALK_BASE = 'http://127.0.0.1:3000'
 const FETCH_TIMEOUT_MS = 600_000
+const DETECT_TIMEOUT_MS = 5_000
+const MANIFEST_TIMEOUT_MS = 10_000
 // Same id grammar the source plugin enforces — reject early so we never
 // even try a fetch the server would 400 on.
 const SAFE_ID = /^[A-Za-z0-9._-]+$/
@@ -20,6 +20,8 @@ export interface SignalKDatabaseExporterOptions {
   log?: (msg: string) => void
   /** Override fetch (tests). */
   fetch?: typeof fetch
+  /** Reach the plugin some other way than loopback HTTP. */
+  transport?: ExportTransport
 }
 
 interface DatabaseEntry {
@@ -31,13 +33,13 @@ interface DatabaseEntry {
 export class SignalKDatabaseExporter implements DatabaseExporter {
   readonly pluginId = SIGNALK_DATABASE_PLUGIN_ID
 
-  private readonly baseUrl: string
-  private readonly fetchImpl: typeof fetch
+  private readonly transport: ExportTransport
   private readonly log: (msg: string) => void
 
   constructor(opts: SignalKDatabaseExporterOptions = {}) {
-    this.baseUrl = (opts.signalkBaseUrl ?? DEFAULT_SIGNALK_BASE).replace(/\/$/, '')
-    this.fetchImpl = opts.fetch ?? fetch
+    this.transport =
+      opts.transport ??
+      httpTransport(opts.signalkBaseUrl ?? DEFAULT_SIGNALK_BASE, this.pluginId, opts.fetch ?? fetch)
     this.log = (msg: string) => opts.log?.(`[signalk-database-export] ${msg}`)
   }
 
@@ -45,7 +47,7 @@ export class SignalKDatabaseExporter implements DatabaseExporter {
     // Manifest is cheap — GET returning 200 with a `databases` array even
     // when there are zero consumer DBs yet (empty plugin-config-data).
     try {
-      const manifest = await this.fetchManifest(5_000)
+      const manifest = await this.fetchManifest(DETECT_TIMEOUT_MS)
       return Array.isArray(manifest)
     } catch (err) {
       this.log(`detect failed: ${errMsg(err)}`)
@@ -62,7 +64,7 @@ export class SignalKDatabaseExporter implements DatabaseExporter {
     await this.resetStagingDir(stagingDir)
     await mkdir(stagingDir, { recursive: true })
 
-    const manifest = await this.fetchManifest(10_000)
+    const manifest = await this.fetchManifest(MANIFEST_TIMEOUT_MS)
 
     const exports: TableExport[] = []
     let totalBytes = 0
@@ -102,13 +104,10 @@ export class SignalKDatabaseExporter implements DatabaseExporter {
   // -------------------------------------------------------------------
 
   private async fetchManifest(timeoutMs: number): Promise<DatabaseEntry[]> {
-    const url = `${this.baseUrl}/plugins/${this.pluginId}/api/full-export/databases`
-    const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
-    if (!res.ok) {
-      throw new Error(`manifest HTTP ${res.status}`)
-    }
-    const body = (await res.json()) as { databases?: unknown }
-    if (!Array.isArray(body.databases)) {
+    const body = (await this.transport.getJson(['databases'], {
+      signal: AbortSignal.timeout(timeoutMs)
+    })) as { databases?: unknown } | null
+    if (!body || !Array.isArray(body.databases)) {
       throw new Error(`manifest missing 'databases' array`)
     }
     const out: DatabaseEntry[] = []
@@ -132,15 +131,10 @@ export class SignalKDatabaseExporter implements DatabaseExporter {
     await mkdir(dir, { recursive: true })
     const finalPath = join(dir, 'db.sqlite')
 
-    const url = `${this.baseUrl}/plugins/${this.pluginId}/api/full-export/${encodeURIComponent(entry.id)}`
-    const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`)
-    }
-    if (!res.body) {
-      throw new Error('response body is empty')
-    }
-    const bytes = await atomicWrite(res.body, finalPath)
+    const source = await this.transport.getStream([entry.id], {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+    })
+    const bytes = await atomicWrite(source, finalPath)
     this.log(`wrote ${entry.id}/db.sqlite (${bytes} bytes)`)
     return bytes
   }
@@ -148,24 +142,5 @@ export class SignalKDatabaseExporter implements DatabaseExporter {
   // Errors propagate so a failed reset reports as failed-section instead of emitting a half-fresh half-stale tree.
   private async resetStagingDir(root: string): Promise<void> {
     await rm(root, { recursive: true, force: true })
-  }
-}
-
-// Failed writes unlink the partial so half-written data can't slip into the next snapshot.
-async function atomicWrite(body: ReadableStream<Uint8Array>, finalPath: string): Promise<number> {
-  const partialPath = `${finalPath}.partial`
-  const nodeStream = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0])
-  const sink = createWriteStream(partialPath)
-  let bytes = 0
-  nodeStream.on('data', (chunk: Buffer) => {
-    bytes += chunk.length
-  })
-  try {
-    await pipeline(nodeStream, sink)
-    await rename(partialPath, finalPath)
-    return bytes
-  } catch (err) {
-    await unlink(partialPath).catch(() => undefined)
-    throw err
   }
 }
