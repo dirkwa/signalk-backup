@@ -1,4 +1,6 @@
 import type { UpdateCheckResult } from 'signalk-container-helper'
+import type { CopyInstall } from './components/copy-installs'
+
 // All API calls hit the plugin's reverse proxy at
 // /plugins/signalk-backup/api/*. Same origin as the SignalK admin UI,
 // so no CORS dance and we inherit SignalK's auth layer.
@@ -277,6 +279,11 @@ export interface GDriveAuthInfo {
   state: GDriveAuthState
   authUrl: string | null
   error: string | null
+}
+
+export interface CopyStatus {
+  /** Absent on backup servers that would send new backups to an opened copy. */
+  copyOpen?: boolean
 }
 
 export interface CloudConfigUpdate {
@@ -656,6 +663,22 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(next)
     }),
+
+  copyStatus: () => request<CopyStatus>('/cloud/restore/status'),
+  copyInstalls: () => request<CopyInstall[]>('/cloud/installs'),
+  copyOpen: (folder: string, password?: string) =>
+    request<{ snapshots: BackupMetadata[] }>('/cloud/restore/prepare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folder, password })
+    }),
+  copyRestore: (snapshotId: string) =>
+    request<{ snapshotId: string }>('/cloud/restore/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snapshotId })
+    }),
+  copyClose: () => request<{ message: string }>('/cloud/restore/reset', { method: 'POST' }),
 
   cloudSync: () => request<{ started: boolean }>('/cloud/sync', { method: 'POST' }),
   cloudSyncCancel: () => request<{ cancelled: boolean }>('/cloud/sync/cancel', { method: 'POST' }),

@@ -9,6 +9,7 @@ The plugin runs a React webapp inside the SignalK Admin UI and orchestrates a se
 - **Content-addressable deduplication** — Kopia stores file blobs once across all snapshots; identical config files between hourly/daily/weekly retention tiers cost nothing
 - **Scheduled backups** — hourly / daily / weekly / on-startup tiers, each with independent retention
 - **Cloud + local destinations** — Google Drive (rclone, `drive.file` scope, opt-in OAuth), USB / NAS via local-fs, or SMB share. Snapshots stay in the local Kopia repo even when cloud sync is configured
+- **Restore from the second copy** — connect the same USB drive, SMB share or Google Drive on a new computer, and **Cloud sync** → **Restore from this destination** lists the servers that left a copy there and their backups. Reading from a copy does not change it. The sync mode and your own backup password belong to the computer, so set them again there
 - **Selective restore** — browse any backup's file tree, download a single file or whole subdirectory, or restore in-place. The trailing slash on a custom path means "land inside as a directory", so `tmp/` plus a file source writes `tmp/<filename>` instead of overwriting `tmp` as a file
 - **Restore-anywhere** — custom-path restores stream through the plugin and write under the SignalK user's permissions, so you can land restored bytes in `/tmp`, `/media/usb/...`, or your home directory — anywhere your user can write
 - **Restore with safety backup** — every full restore creates a snapshot of the current state first; partial restores stash the existing target as a sibling before overwriting. Both flows can be rolled back automatically on failure. Restart Signal K after a full restore. Installed plugins (`node_modules/`) are not in the backup, so on a new computer install one of them from the App Store afterwards; npm then brings back all the others the restored `package.json` lists
@@ -59,7 +60,7 @@ The webapp has four tabs:
 - **Dashboard** — status, recent backups, scheduler next-run times
 - **Backups** — create, list, download, restore (full or selective), upload a ZIP, delete
 - **Database exports** — live staging table (one row per exporter file currently on disk) plus a "pick a backup → browse the database-exports subtree" extractor for grabbing historical shards without pulling the whole snapshot
-- **Cloud sync** — provider chooser (Google Drive / local / SMB), credentials, sync mode, on-demand sync
+- **Cloud sync** — provider chooser (Google Drive / local / SMB), credentials, sync mode, on-demand sync, restore from the copy
 
 ## Configuration
 

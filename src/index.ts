@@ -530,6 +530,18 @@ export default function (app: BackupServerAPI): Plugin {
         next()
       })
 
+      // The backup server cannot see a restore that this plugin writes itself.
+      router.post('/api/cloud/restore/start', (_req: Request, res: Response, next) => {
+        if (!isHostRestoreRunning()) {
+          next()
+          return
+        }
+        res.status(409).json({
+          success: false,
+          error: { code: 'RESTORE_IN_PROGRESS', message: 'A restore is already in progress' }
+        })
+      })
+
       // Proxy /api/* to the backup-server. Registered LAST so the
       // explicit /api/update/{check,apply} and /api/cloud/smb/discover
       // above match first. containerAddress includes the scheme so

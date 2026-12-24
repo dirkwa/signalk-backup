@@ -9,7 +9,8 @@
     "test/**/*.ts",
     "scripts/**/*.ts",
     "*.config.ts",
-    "webapp/src/components/cloud-sync-progress-display.ts"
+    "webapp/src/components/cloud-sync-progress-display.ts",
+    "webapp/src/components/copy-installs.ts"
   ],
   "exclude": ["node_modules", "plugin"]
 }
