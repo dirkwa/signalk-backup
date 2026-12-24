@@ -22,6 +22,15 @@ Any plugin in the process can read the offer and call it. That gives it nothing 
 | signalk-grafana | `['dashboards']` → `{ dashboards }`, `['provisioning']` → `{ files }` | `['db']`, `['dashboards', name]`, `['provisioning', relPath]` |
 | signalk-database | `['databases']` → `{ databases }` | `[id]` → SQLite |
 
+## Any other plugin
+
+A plugin with no exporter of its own in signalk-backup offers files, staged as they are under `database-exports/<pluginId>/` when **Export other plugins that offer their data for backup** is on:
+
+- `getJson(['files'])` → `{ files: [{ name: string }] }`. Names are single path segments of letters, digits, `.`, `_` and `-`.
+- `getStream(['files', name])` → the file.
+
+A file is replaced only once its new copy has been read whole, and a file no longer listed is removed. Reject `getJson` while the data cannot be exported (the plugin is stopped, say): signalk-backup then keeps the files it has. SignalK/tracks offers `tracks.db` this way.
+
 ## Versions
 
 signalk-backup reads a plugin in process when the plugin has offered an export, and over its HTTP route otherwise, so either side can be updated first. Over HTTP an export only works while security is off or read-only access is allowed.

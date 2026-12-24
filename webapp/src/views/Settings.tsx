@@ -887,6 +887,21 @@ function DbExportCard() {
     }
   }
 
+  const onToggleOtherPlugins = async (next: boolean): Promise<void> => {
+    setBusy(true)
+    setError(null)
+    setSuccess(null)
+    try {
+      await api.dbExportConfigSet({ otherPlugins: next })
+      cfg.refresh()
+      setSuccess(next ? 'Export of other plugins enabled' : 'Export of other plugins disabled')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const onSaveInterval = async (): Promise<void> => {
     const parsed = parseInt(intervalDraft, 10)
     if (!Number.isFinite(parsed) || parsed < 5 || parsed > 1440) {
@@ -969,6 +984,20 @@ function DbExportCard() {
               />
               <Label for="db-export-signalk-database" check>
                 Export SignalK Database plugin DBs (VACUUM INTO per plugin)
+              </Label>
+            </FormGroup>
+
+            <FormGroup switch className="mb-3">
+              <Input
+                id="db-export-other-plugins"
+                type="switch"
+                role="switch"
+                checked={data.otherPlugins}
+                disabled={busy}
+                onChange={(e) => void onToggleOtherPlugins(e.target.checked)}
+              />
+              <Label for="db-export-other-plugins" check>
+                Export other plugins that offer their data for backup (e.g. Tracks)
               </Label>
             </FormGroup>
 

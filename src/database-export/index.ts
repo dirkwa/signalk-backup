@@ -6,7 +6,8 @@
  * offers it (offers.ts), otherwise over its HTTP route on the SignalK
  * server itself — no container exec or shared filesystems involved.
  *
- * Supports QuestDB and Grafana. InfluxDB is intentionally out of scope
+ * Supports QuestDB, Grafana and signalk-database, and any other plugin that
+ * offers files in process. InfluxDB is intentionally out of scope
  * (see design doc).
  */
 
@@ -14,6 +15,7 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GrafanaExporter } from './grafana.js'
 import { QuestDBExporter } from './questdb.js'
+import { OfferedFilesExporter } from './offered.js'
 import { SignalKDatabaseExporter } from './signalk-database.js'
 import type { DatabaseExporter, ExportResult } from './types.js'
 import type { ExportTransport } from './transport.js'
@@ -21,6 +23,12 @@ import { errMsg } from '../errors.js'
 
 const PLUGIN_ID = 'signalk-backup'
 const STAGING_SUBDIR = 'database-exports'
+// Exported by their own exporters; any other offering plugin gets OfferedFilesExporter.
+const DEDICATED_EXPORTERS: ReadonlySet<string> = new Set([
+  'signalk-questdb',
+  'signalk-grafana',
+  'signalk-database'
+])
 
 export interface ExportOrchestratorOptions {
   /** Host-visible path to the SignalK config root. */
@@ -34,8 +42,15 @@ export interface ExportOrchestratorOptions {
   warn?: (msg: string) => void
   /** The in-process transport a plugin offers, if any; without one the exporter uses loopback HTTP. */
   transportFor?: (pluginId: string) => ExportTransport | undefined
+  /** The plugins that offer an export in process. */
+  offeringPlugins?: () => readonly string[]
   // Missing key = disabled, matching SCHEMA_DEFAULTS.databaseExport.
-  enabled?: { questdb?: boolean; grafana?: boolean; signalkDatabase?: boolean }
+  enabled?: {
+    questdb?: boolean
+    grafana?: boolean
+    signalkDatabase?: boolean
+    otherPlugins?: boolean
+  }
 }
 
 /**
@@ -88,6 +103,17 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
     )
   }
 
+  if (enabled.otherPlugins === true) {
+    for (const pluginId of opts.offeringPlugins?.() ?? []) {
+      const transport = opts.transportFor?.(pluginId)
+      if (DEDICATED_EXPORTERS.has(pluginId) || !transport) continue
+      exporters.push({
+        exporter: new OfferedFilesExporter(pluginId, transport, opts.log),
+        inProcess: true
+      })
+    }
+  }
+
   const results: ExportResult[] = []
   for (const { exporter, inProcess } of exporters) {
     // A throwing detect() must not strand the exporters queued behind it.
@@ -128,5 +154,6 @@ export async function runAllExports(opts: ExportOrchestratorOptions): Promise<Ex
 
 export type { DatabaseExporter, ExportResult, TableExport } from './types.js'
 export { GrafanaExporter } from './grafana.js'
+export { OfferedFilesExporter } from './offered.js'
 export { QuestDBExporter } from './questdb.js'
 export { SignalKDatabaseExporter } from './signalk-database.js'

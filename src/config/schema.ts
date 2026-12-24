@@ -64,7 +64,17 @@ export interface DatabaseExportConfig {
   questdb: boolean
   grafana: boolean
   signalkDatabase: boolean
+  /** Any other plugin that offers its export in process (docs/export-offers.md). */
+  otherPlugins: boolean
   intervalMinutes: number
+}
+
+export function anyExportEnabled(
+  cfg: DatabaseExportConfig | undefined
+): cfg is DatabaseExportConfig {
+  return (
+    cfg !== undefined && (cfg.questdb || cfg.grafana || cfg.signalkDatabase || cfg.otherPlugins)
+  )
 }
 
 export type Config = Static<typeof ConfigSchema> & {
@@ -83,6 +93,7 @@ export const SCHEMA_DEFAULTS: Config = {
     questdb: false,
     grafana: false,
     signalkDatabase: false,
+    otherPlugins: false,
     intervalMinutes: 60
   }
 }

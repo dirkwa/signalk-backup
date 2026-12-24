@@ -20,7 +20,7 @@ import {
   ContainerResourceLimits,
   VolumeIssue
 } from './types.js'
-import { ConfigSchema, Config, SCHEMA_DEFAULTS } from './config/schema.js'
+import { ConfigSchema, Config, SCHEMA_DEFAULTS, anyExportEnabled } from './config/schema.js'
 import {
   BACKUP_SERVER_REPO,
   BACKUP_SERVER_VERSION,
@@ -388,6 +388,7 @@ export default function (app: BackupServerAPI): Plugin {
           questdb?: unknown
           grafana?: unknown
           signalkDatabase?: unknown
+          otherPlugins?: unknown
           intervalMinutes?: unknown
         }
 
@@ -395,6 +396,7 @@ export default function (app: BackupServerAPI): Plugin {
         const grafana = typeof body.grafana === 'boolean' ? body.grafana : undefined
         const signalkDatabase =
           typeof body.signalkDatabase === 'boolean' ? body.signalkDatabase : undefined
+        const otherPlugins = typeof body.otherPlugins === 'boolean' ? body.otherPlugins : undefined
         const intervalMinutes =
           typeof body.intervalMinutes === 'number' && Number.isFinite(body.intervalMinutes)
             ? Math.round(body.intervalMinutes)
@@ -404,6 +406,7 @@ export default function (app: BackupServerAPI): Plugin {
           questdb === undefined &&
           grafana === undefined &&
           signalkDatabase === undefined &&
+          otherPlugins === undefined &&
           intervalMinutes === undefined
         ) {
           res.status(400).json({
@@ -411,7 +414,7 @@ export default function (app: BackupServerAPI): Plugin {
             error: {
               code: 'INVALID_INPUT',
               message:
-                'Provide questdb (boolean), grafana (boolean), signalkDatabase (boolean), and/or intervalMinutes (number).'
+                'Provide questdb (boolean), grafana (boolean), signalkDatabase (boolean), otherPlugins (boolean), and/or intervalMinutes (number).'
             },
             timestamp: new Date().toISOString()
           })
@@ -443,6 +446,7 @@ export default function (app: BackupServerAPI): Plugin {
           questdb: questdb ?? currentSettings.databaseExport.questdb,
           grafana: grafana ?? currentSettings.databaseExport.grafana,
           signalkDatabase: signalkDatabase ?? currentSettings.databaseExport.signalkDatabase,
+          otherPlugins: otherPlugins ?? currentSettings.databaseExport.otherPlugins,
           intervalMinutes: intervalMinutes ?? currentSettings.databaseExport.intervalMinutes
         }
         currentSettings.databaseExport = next
@@ -525,7 +529,7 @@ export default function (app: BackupServerAPI): Plugin {
       // files the last scheduler tick left in the staging dir.
       router.post('/api/backups', async (_req: Request, _res: Response, next) => {
         const dbCfg = currentSettings?.databaseExport
-        if (dbCfg?.questdb || dbCfg?.grafana || dbCfg?.signalkDatabase) {
+        if (anyExportEnabled(dbCfg)) {
           // runDbExportTick logs and swallows failures internally — a
           // backup with stale DB state is better than no backup, so we
           // always continue to the proxy regardless of export outcome.
@@ -876,11 +880,7 @@ export default function (app: BackupServerAPI): Plugin {
     app.setPluginStatus(`Connected to external backup-server at ${url}`)
     startSignalKEmitter(app, url, { emitSignalKDeltas: settings.emitSignalKDeltas })
     uplinkReporter.start()
-    if (
-      settings.databaseExport.questdb ||
-      settings.databaseExport.grafana ||
-      settings.databaseExport.signalkDatabase
-    ) {
+    if (anyExportEnabled(settings.databaseExport)) {
       app.setPluginStatus(
         `Connected to external backup-server. Note: database export ` +
           `requires managed-container mode and was skipped.`
@@ -904,7 +904,7 @@ export default function (app: BackupServerAPI): Plugin {
       return
     }
     const dbCfg = currentSettings?.databaseExport
-    if (!dbCfg?.questdb && !dbCfg?.grafana && !dbCfg?.signalkDatabase) {
+    if (!anyExportEnabled(dbCfg)) {
       app.debug('Database export: no exporters enabled, scheduler idle')
       return
     }
@@ -939,6 +939,7 @@ export default function (app: BackupServerAPI): Plugin {
       signalkConfigRoot: resolveSignalkConfigRoot(),
       signalkBaseUrl: resolveSignalkBaseUrl(),
       transportFor: (pluginId) => exportOffers.transportFor(pluginId),
+      offeringPlugins: () => exportOffers.offeringPlugins(),
       log: (msg) => {
         app.debug(msg)
       },
@@ -948,7 +949,8 @@ export default function (app: BackupServerAPI): Plugin {
       enabled: {
         questdb: dbCfg.questdb,
         grafana: dbCfg.grafana,
-        signalkDatabase: dbCfg.signalkDatabase
+        signalkDatabase: dbCfg.signalkDatabase,
+        otherPlugins: dbCfg.otherPlugins
       }
     })
     const totalTables = results.reduce((acc, r) => acc + r.tables.length, 0)

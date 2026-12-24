@@ -348,6 +348,8 @@ export interface DbExportConfig {
   grafana: boolean
   /** Whether the SignalK Database exporter runs on the interval. */
   signalkDatabase: boolean
+  /** Whether other plugins that offer an export in process (e.g. Tracks) are exported. */
+  otherPlugins: boolean
   /** Interval between exports in minutes (5 - 1440). */
   intervalMinutes: number
 }

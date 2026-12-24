@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { SCHEMA_DEFAULTS, Config } from '../src/config/schema.js'
+import { SCHEMA_DEFAULTS, Config, anyExportEnabled } from '../src/config/schema.js'
 
 /**
  * Regression tests for the schema-defaults merge in start().
@@ -21,6 +21,7 @@ describe('SCHEMA_DEFAULTS merge', () => {
     expect(merged.imageTag).toBe('auto')
     expect(merged.externalUrl).toBe('')
     expect(merged.databaseExport.questdb).toBe(false)
+    expect(merged.databaseExport.otherPlugins).toBe(false)
     expect(merged.databaseExport.intervalMinutes).toBe(60)
   })
 
@@ -41,5 +42,15 @@ describe('SCHEMA_DEFAULTS merge', () => {
     expect(typeof merged.imageTag).toBe('string')
     expect(typeof merged.externalUrl).toBe('string')
     expect(typeof merged.databaseExport).toBe('object')
+  })
+})
+
+describe('anyExportEnabled', () => {
+  it('counts the export of other plugins as an enabled export', () => {
+    const off = SCHEMA_DEFAULTS.databaseExport
+    expect(anyExportEnabled(undefined)).toBe(false)
+    expect(anyExportEnabled(off)).toBe(false)
+    expect(anyExportEnabled({ ...off, otherPlugins: true })).toBe(true)
+    expect(anyExportEnabled({ ...off, grafana: true })).toBe(true)
   })
 })
