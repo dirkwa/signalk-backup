@@ -58,6 +58,14 @@ function RestoreBanner({
         <div>
           <strong>Restore: {status.state}</strong>
           <div className="small">{status.statusMessage}</div>
+          {completed && (
+            <div className="small mt-1">
+              <strong>Restart SignalK</strong> to use the restored settings. Settings you change
+              before that can overwrite them. Backups leave out the installed plugins: if some are
+              missing after the restart, for example on a new computer, install one of them from the
+              App Store, and that brings back the others.
+            </div>
+          )}
           {status.error && <div className="small text-danger">Error: {status.error}</div>}
         </div>
         {!active && (
@@ -159,7 +167,8 @@ export function Backups() {
   const onRestore = async (b: BackupMetadata): Promise<void> => {
     const ok = window.confirm(
       `Restore backup ${b.id.slice(0, 12)} (${formatDate(b.createdAt)})?\n\n` +
-        'This OVERWRITES the current SignalK config and restarts the server. ' +
+        'This OVERWRITES the current SignalK config. Restart the server afterwards ' +
+        'to use the restored one, and change no settings before that. ' +
         'A safety backup is taken first, so the operation can be rolled back ' +
         'on failure — but any in-flight changes since the safety backup will be lost.'
     )
