@@ -88,7 +88,7 @@ export class OfferedFilesExporter implements DatabaseExporter {
         })
         totalBytes += bytes
       } catch (err) {
-        this.warn(`${name} was not exported, the last copy stays: ${errMsg(err)}`)
+        this.warn(`${name} was not exported, its last copy, if any, stays: ${errMsg(err)}`)
       }
     }
     await this.removeUnlisted(stagingDir, new Set(files.map((f) => f.name)))
