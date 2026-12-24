@@ -251,11 +251,12 @@ export class GrafanaExporter implements DatabaseExporter {
     entry: ProvisioningEntry,
     provisioningDir: string
   ): Promise<number> {
+    // Before the stream exists: an error it emits while nothing is reading it would go unhandled.
+    const finalPath = join(provisioningDir, entry.relPath)
+    await mkdir(dirname(finalPath), { recursive: true })
     const source = await this.transport.getStream(['provisioning', entry.relPath], {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
     })
-    const finalPath = join(provisioningDir, entry.relPath)
-    await mkdir(dirname(finalPath), { recursive: true })
     return atomicWrite(source, finalPath)
   }
 
