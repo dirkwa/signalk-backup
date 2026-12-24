@@ -10,8 +10,9 @@ import type { IRouter, Request as ExpressRequest, Response as ExpressResponse } 
 import { errMsg } from './errors.js'
 
 // Hop-by-hop headers per RFC 7230 §6.1 (must NOT cross a proxy hop), plus
-// host (gets rewritten to upstream) and content-length (recomputed by
-// undici from the streamed body).
+// host (gets rewritten to upstream), content-length (recomputed by undici
+// from the streamed body) and expect (undici refuses it; Node has already
+// answered the client's 100-continue).
 const HOP_BY_HOP_REQUEST_HEADERS = new Set([
   'host',
   'connection',
@@ -21,7 +22,8 @@ const HOP_BY_HOP_REQUEST_HEADERS = new Set([
   'trailer',
   'transfer-encoding',
   'upgrade',
-  'content-length'
+  'content-length',
+  'expect'
 ])
 
 // Same list, response side. content-encoding stays — upstream may have
@@ -84,8 +86,13 @@ export function registerProxy(router: IRouter, opts: ProxyOptions): void {
       // locked". So: if Express already parsed it, re-serialize req.body
       // instead of trying to re-read the consumed stream.
       const parsedBody: unknown = (req as { body?: unknown }).body
+      // body-parser 1.x also leaves an empty object on bodies it did not read, uploads among them.
+      const isMultipart = /^multipart\//i.test(req.headers['content-type'] ?? '')
       const hasParsedBody =
-        parsedBody !== undefined && parsedBody !== null && typeof parsedBody === 'object'
+        !isMultipart &&
+        parsedBody !== undefined &&
+        parsedBody !== null &&
+        typeof parsedBody === 'object'
       if (hasParsedBody) {
         init.body = JSON.stringify(parsedBody)
         // Force application/json — the browser may not have sent it.
