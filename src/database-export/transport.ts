@@ -1,6 +1,4 @@
-// How an exporter reaches its source plugin's full-export data. A path is the
-// list of segments after `/plugins/<id>/api/full-export/`; each segment is
-// passed unencoded, so a provisioning relPath with `/` stays one segment.
+// A path is the segments after `/plugins/<id>/api/full-export/`, unencoded, so a provisioning relPath with `/` stays one.
 
 import { createWriteStream } from 'node:fs'
 import { rename, unlink } from 'node:fs/promises'
@@ -56,14 +54,12 @@ export function httpTransport(
 // Failed writes unlink the partial so half-written data can't slip into the next snapshot.
 export async function atomicWrite(source: Readable, finalPath: string): Promise<number> {
   const partialPath = `${finalPath}.partial`
-  let bytes = 0
-  source.on('data', (chunk: Buffer) => {
-    bytes += chunk.length
-  })
+  const sink = createWriteStream(partialPath)
   try {
-    await pipeline(source, createWriteStream(partialPath))
+    await pipeline(source, sink)
     await rename(partialPath, finalPath)
-    return bytes
+    // What reached the file, whatever chunks the source produced.
+    return sink.bytesWritten
   } catch (err) {
     await unlink(partialPath).catch(() => undefined)
     throw err

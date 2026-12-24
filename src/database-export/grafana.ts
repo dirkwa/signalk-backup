@@ -21,7 +21,6 @@ export interface GrafanaExporterOptions {
   log?: (msg: string) => void
   /** Override fetch (tests). */
   fetch?: typeof fetch
-  /** Reach the plugin some other way than loopback HTTP. */
   transport?: ExportTransport
 }
 
