@@ -230,20 +230,25 @@ describe('GET /api/update/check', () => {
 describe('POST /api/update/apply', () => {
   it('applies without a tag so the plugin resolves the configured default', async () => {
     // The card posts no tag on purpose: "latest" and "auto" must both land on
-    // the configured tag rather than a version the UI guessed. With no prior
-    // start() the route falls through to defaultTag, which must track
-    // the configured default, which is "auto" and must reach the runtime
-    // already resolved to a concrete version.
-    //
-    // Deliberately no plugin.start() here: start() runs the real readiness
-    // probe, which retries forever by design. It only appeared to work
-    // locally because the fake address (127.0.0.1:3010) happens to be a real
-    // backup-server on a dev box; on CI nothing answers and the test hangs.
+    // the configured tag rather than a version the UI guessed. The configured
+    // default is "auto", which must reach the runtime already resolved to a
+    // concrete version. The helper refuses an update while the plugin is
+    // stopped, so the plugin runs against a fake backup-server that answers
+    // the readiness probe.
     const address = await listenBackupServer()
     installManager({ resolveContainerAddress: () => Promise.resolve(address) })
-    const { server } = await mountPlugin()
+    const { server, app, plugin } = await mountPlugin()
+    plugin.start(
+      { managedContainer: true, imageTag: 'auto', externalUrl: '', emitSignalKDeltas: false },
+      () => undefined
+    )
+    const ready = await until(() =>
+      app.setPluginStatus.mock.calls.some((c) => String(c[0]).includes('Backup engine ready'))
+    )
+    expect(ready).toBe(true)
 
     const res = await request(server).post('/api/update/apply').send({})
+    await plugin.stop()
 
     expect(res.status).toBe(200)
     // "auto" is resolved before the runtime sees it — a floating tag here
