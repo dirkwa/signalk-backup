@@ -202,19 +202,19 @@ export class QuestDBExporter implements DatabaseExporter {
 
     for (const week of weeksBetween(churnCutoff, currentWeek)) await exportWeek(week)
 
-    const failed = new Set(
-      Array.isArray(existing?.failedShards) ? existing.failedShards : undefined
-    )
+    const failedBefore = Array.isArray(existing?.failedShards) ? existing.failedShards : []
+    const failed = new Set(failedBefore)
     const older = (
       ranges ? weeksWithRows(ranges) : this.weeksSinceFirstShard(existing, churnCutoff)
     )
       .filter((week) => compareIsoWeek(week, churnCutoff) < 0 && !shards.has(fileOf(week)))
       .sort(
         (a, b) =>
-          Number(failed.has(fileOf(a))) - Number(failed.has(fileOf(b))) || compareIsoWeek(b, a)
+          failedBefore.indexOf(fileOf(a)) - failedBefore.indexOf(fileOf(b)) || compareIsoWeek(b, a)
       )
     // A backup waits for this run, so years of history are spread over several: at least one week each time.
-    const deadline = Date.now() + this.backfillBudgetMs
+    // Without ranges the manifest's first shard is all that says how far back to go, so no week may be put off or passed over.
+    const deadline = ranges ? Date.now() + this.backfillBudgetMs : Infinity
     let olderLeft = older.length
     for (const week of older) {
       try {
@@ -222,6 +222,8 @@ export class QuestDBExporter implements DatabaseExporter {
         failed.delete(fileOf(week))
         olderLeft--
       } catch (err) {
+        if (!ranges) throw err
+        failed.delete(fileOf(week))
         failed.add(fileOf(week))
         this.log(`${table}: older week ${formatIsoWeek(week)} failed: ${errMsg(err)}`)
       }

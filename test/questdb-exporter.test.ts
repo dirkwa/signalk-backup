@@ -31,7 +31,7 @@ function urlOf(input: FetchInput): string {
 function makeMockFetch(
   tables: string[],
   parquetBytes = 64,
-  opts: { ranges?: unknown; failFrom?: string } = {}
+  opts: { ranges?: unknown; failFrom?: string[] } = {}
 ): { fetchImpl: typeof fetch; calls: string[] } {
   const calls: string[] = []
   const handler = (input: FetchInput): Response => {
@@ -43,7 +43,7 @@ function makeMockFetch(
         headers: { 'content-type': 'application/json' }
       })
     }
-    if (opts.failFrom && new URL(url).searchParams.get('from') === opts.failFrom) {
+    if (opts.failFrom?.includes(new URL(url).searchParams.get('from') ?? '')) {
       return new Response('QuestDB export failed', { status: 502 })
     }
     const m = url.match(/\/full-export\/([^/?]+)/)
@@ -327,7 +327,7 @@ describe('QuestDBExporter', () => {
     it('goes on past an older week that fails, and tries it again next time', async () => {
       const failing = makeMockFetch(['signalk'], 64, {
         ranges,
-        failFrom: '2026-02-23T00:00:00.000Z'
+        failFrom: ['2026-02-23T00:00:00.000Z']
       })
       await run(failing.fetchImpl)
       expect(await weeks()).toEqual(['1970-W01', '2026-W05', '2026-W10', ...window])
@@ -338,7 +338,7 @@ describe('QuestDBExporter', () => {
     it('is not held back by a week that fails every time', async () => {
       const { fetchImpl } = makeMockFetch(['signalk'], 64, {
         ranges,
-        failFrom: '2026-03-02T00:00:00.000Z'
+        failFrom: ['2026-03-02T00:00:00.000Z']
       })
       await run(fetchImpl, 0)
       expect(await weeks()).toEqual(window)
@@ -351,6 +351,43 @@ describe('QuestDBExporter', () => {
       expect(await weeks()).toContain('2026-W10')
       const manifest = await readFile(join(stagingDir, 'signalk', MANIFEST_FILENAME), 'utf-8')
       expect(manifest).not.toContain('failedShards')
+    })
+
+    it('tries failed weeks in turn, so that one that keeps failing does not hide a recovered one', async () => {
+      const w10 = '2026-03-02T00:00:00.000Z'
+      const w09 = '2026-02-23T00:00:00.000Z'
+      const both = { signalk: [['2026-02-25T00:00:01.000000Z', '2026-03-03T00:00:01.000000Z']] }
+      const failing = makeMockFetch(['signalk'], 64, { ranges: both, failFrom: [w10, w09] })
+      await run(failing.fetchImpl, 0)
+      await run(failing.fetchImpl, 0)
+      await run(failing.fetchImpl, 0)
+      const recovered = makeMockFetch(['signalk'], 64, { ranges: both, failFrom: [w10] })
+      await run(recovered.fetchImpl, 0)
+      expect(await weeks()).toEqual(['2026-W09', ...window])
+    })
+
+    it('fills a gap in one run when the source names no ranges', async () => {
+      const { fetchImpl } = makeMockFetch(['signalk'])
+      const tableDir = join(stagingDir, 'signalk')
+      await mkdir(tableDir, { recursive: true })
+      await writeFile(
+        join(tableDir, MANIFEST_FILENAME),
+        JSON.stringify({
+          tableName: 'signalk',
+          schemaVersion: MANIFEST_SCHEMA_VERSION,
+          shards: [
+            {
+              file: 'signalk_2026-W13.parquet',
+              weekStart: '2026-03-23T00:00:00.000Z',
+              bytes: 64,
+              exportedAt: '2026-03-30T12:00:00.000Z'
+            }
+          ],
+          lastExportRun: '2026-03-30T12:00:00.000Z'
+        } satisfies Manifest)
+      )
+      await run(fetchImpl, 0)
+      expect(await weeks()).toEqual(['2026-W13', '2026-W14', '2026-W15', ...window])
     })
 
     it('keeps an exported week whose rows QuestDB has dropped since', async () => {
