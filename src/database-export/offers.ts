@@ -63,6 +63,11 @@ export class ExportOffers {
     this.offers = new Map()
   }
 
+  /** The plugins that have made an offer. */
+  offeringPlugins(): string[] {
+    return [...this.offers.keys()]
+  }
+
   /** The in-process transport to a plugin, or undefined when it has made no offer. */
   transportFor(pluginId: string): ExportTransport | undefined {
     const offer = this.offers.get(pluginId)

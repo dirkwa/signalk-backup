@@ -22,6 +22,15 @@ Any plugin in the process can read the offer and call it. That gives it nothing 
 | signalk-grafana | `['dashboards']` → `{ dashboards }`, `['provisioning']` → `{ files }` | `['db']`, `['dashboards', name]`, `['provisioning', relPath]` |
 | signalk-database | `['databases']` → `{ databases }` | `[id]` → SQLite |
 
+## Any other plugin
+
+A plugin with no exporter of its own in signalk-backup offers files, staged as they are under `database-exports/<pluginId>/` while **Export other plugins that offer their data for backup** is on:
+
+- `getJson(['files'])` → `{ files: [{ name: string, bytes?: number }] }`. Names are single path segments of letters, digits, `.`, `_` and `-`; `.`, `..` and names ending in `.partial` are reserved, and a file named so is skipped. `bytes` is the size you expect the file to have; a file that would leave too little free disk space is not staged, and one that grows past the room it has is stopped, whatever `bytes` said.
+- `getStream(['files', name])` → the file.
+
+A file is replaced only once its new copy has been read whole, and a file no longer listed is removed. A file that fails, or would leave too little free disk space, keeps its last copy and gives a warning; the rest of the backup goes on. Reject `getJson` while the data cannot be exported (the plugin is stopped, say): signalk-backup then keeps the files it has and gives a warning. SignalK/tracks offers `tracks.db` this way.
+
 ## Versions
 
-signalk-backup reads a plugin in process when the plugin has offered an export, and over its HTTP route otherwise, so either side can be updated first. Over HTTP an export only works while security is off or read-only access is allowed.
+signalk-backup reads QuestDB, Grafana and signalk-database in process when they have offered an export, and over their HTTP routes otherwise, so either side can be updated first. Any other plugin is exported only through its offer: without one, nothing of it is exported. Over HTTP an export only works while security is off or read-only access is allowed.
