@@ -19,6 +19,8 @@ export interface Manifest {
   schemaVersion: number
   shards: ShardEntry[]
   openShard?: string
+  /** Older weeks that failed last time: tried after all others, so that one of them cannot hold the rest back. */
+  failedShards?: string[]
   lastExportRun: string
 }
 

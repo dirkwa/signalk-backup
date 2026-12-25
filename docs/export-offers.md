@@ -18,9 +18,11 @@ Any plugin in the process can read the offer and call it. That gives it nothing 
 
 | Plugin | `getJson` | `getStream` |
 | --- | --- | --- |
-| signalk-questdb | `['tables']` → `{ tables: string[] }` | `[table]` with `from`, `to` (ISO instants, half-open) → Parquet |
+| signalk-questdb | `['tables']` → `{ tables: string[], ranges?: { [table]: [from, to][] } }` | `[table]` with `from`, `to` (ISO instants, half-open) → Parquet |
 | signalk-grafana | `['dashboards']` → `{ dashboards }`, `['provisioning']` → `{ files }` | `['db']`, `['dashboards', name]`, `['provisioning', relPath]` |
 | signalk-database | `['databases']` → `{ databases }` | `[id]` → SQLite |
+
+`ranges` names, for each table, the times of the first and last row of each partition (ISO instants). signalk-backup exports the last weeks on every run and, with `ranges`, all older weeks that have rows, newest first and spread over several runs. Without it, history from before the first export is left out.
 
 ## Any other plugin
 

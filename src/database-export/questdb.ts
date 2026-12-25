@@ -1,6 +1,6 @@
 /**
  * QuestDB exporter — pulls data from signalk-questdb's full-export data:
- *   tables → { tables: [...] }
+ *   tables → { tables: [...], ranges?: { <table>: [[first, last], ...] } }
  *   <table>?from=&to= → parquet stream
  *
  * reached through an ExportTransport (see transport.ts).
@@ -9,6 +9,7 @@
  * file per week. Closed weeks become byte-identical across export cycles
  * and dedup perfectly in kopia. The current ("open") week plus a small
  * rolling churn window get re-exported each cycle to absorb late arrivals.
+ * Older weeks with rows (ranges) follow newest first, a few per cycle.
  *
  * Streams the response body directly to a temp file in the shard's
  * directory, then atomically renames into place — so a snapshot
@@ -46,6 +47,8 @@ const SAFE_TABLE_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
 /** Closed weeks within this many cycles still get re-exported (late-arrival absorption). */
 const ROLLING_CHURN_WEEKS = 4
+/** Time per table and run for weeks before that. */
+const BACKFILL_BUDGET_MS = 30_000
 
 export interface QuestDBExporterOptions {
   signalkBaseUrl?: string
@@ -55,6 +58,27 @@ export interface QuestDBExporterOptions {
   transport?: ExportTransport
   /** Override "now" (tests). */
   now?: () => Date
+  backfillBudgetMs?: number
+}
+
+type TimeRange = [from: string, to: string]
+
+function isTimeRange(v: unknown): v is TimeRange {
+  return (
+    Array.isArray(v) &&
+    v.length === 2 &&
+    v.every((t) => typeof t === 'string' && !Number.isNaN(Date.parse(t)))
+  )
+}
+
+function weeksWithRows(ranges: readonly TimeRange[]): IsoWeek[] {
+  const weeks = new Map<string, IsoWeek>()
+  for (const [from, to] of ranges) {
+    for (const week of weeksBetween(isoWeekOf(new Date(from)), isoWeekOf(new Date(to)))) {
+      weeks.set(formatIsoWeek(week), week)
+    }
+  }
+  return [...weeks.values()]
 }
 
 export class QuestDBExporter implements DatabaseExporter {
@@ -62,12 +86,14 @@ export class QuestDBExporter implements DatabaseExporter {
 
   private readonly transport: ExportTransport
   private readonly nowImpl: () => Date
+  private readonly backfillBudgetMs: number
 
   constructor(opts: QuestDBExporterOptions = {}) {
     this.transport =
       opts.transport ??
       httpTransport(opts.signalkBaseUrl ?? DEFAULT_SIGNALK_BASE, this.pluginId, opts.fetch ?? fetch)
     this.nowImpl = opts.now ?? (() => new Date())
+    this.backfillBudgetMs = opts.backfillBudgetMs ?? BACKFILL_BUDGET_MS
     this.log = (msg: string) => opts.log?.(`[questdb-export] ${msg}`)
   }
 
@@ -75,7 +101,7 @@ export class QuestDBExporter implements DatabaseExporter {
 
   async detect(): Promise<boolean> {
     try {
-      const tables = await this.listTables()
+      const { tables } = await this.listTables()
       return tables.length > 0
     } catch (err) {
       this.log(`detect failed: ${errMsg(err)}`)
@@ -86,7 +112,7 @@ export class QuestDBExporter implements DatabaseExporter {
   async exportAll(stagingDir: string): Promise<ExportResult> {
     const startedAt = Date.now()
     await mkdir(stagingDir, { recursive: true })
-    const tables = await this.listTables()
+    const { tables, ranges } = await this.listTables()
 
     const exports: TableExport[] = []
     for (const table of tables) {
@@ -95,7 +121,7 @@ export class QuestDBExporter implements DatabaseExporter {
         continue
       }
       try {
-        exports.push(await this.exportTable(table, stagingDir))
+        exports.push(await this.exportTable(table, stagingDir, ranges.get(table)))
       } catch (err) {
         this.log(`export failed for ${table}: ${errMsg(err)}`)
       }
@@ -113,10 +139,10 @@ export class QuestDBExporter implements DatabaseExporter {
   // Internal
   // ---------------------------------------------------------------------
 
-  private async listTables(): Promise<string[]> {
+  private async listTables(): Promise<{ tables: string[]; ranges: Map<string, TimeRange[]> }> {
     const body = (await this.transport.getJson(['tables'], {
       signal: AbortSignal.timeout(LIST_TIMEOUT_MS)
-    })) as { tables?: unknown } | null
+    })) as { tables?: unknown; ranges?: unknown } | null
     if (!body || !Array.isArray(body.tables)) {
       throw new Error(`tables response missing 'tables' array`)
     }
@@ -124,10 +150,20 @@ export class QuestDBExporter implements DatabaseExporter {
     for (const t of body.tables) {
       if (typeof t === 'string') out.push(t)
     }
-    return out
+    const ranges = new Map<string, TimeRange[]>()
+    if (typeof body.ranges === 'object' && body.ranges !== null) {
+      for (const [table, list] of Object.entries(body.ranges)) {
+        if (Array.isArray(list)) ranges.set(table, list.filter(isTimeRange))
+      }
+    }
+    return { tables: out, ranges }
   }
 
-  private async exportTable(table: string, stagingDir: string): Promise<TableExport> {
+  private async exportTable(
+    table: string,
+    stagingDir: string,
+    ranges: readonly TimeRange[] | undefined
+  ): Promise<TableExport> {
     const tableDir = join(stagingDir, table)
     await mkdir(tableDir, { recursive: true })
 
@@ -139,60 +175,69 @@ export class QuestDBExporter implements DatabaseExporter {
     const nowIso = this.nowImpl()
     const currentWeek = isoWeekOf(nowIso)
 
-    // Range to materialise: from whatever the manifest already covers,
-    // back through (at minimum) the rolling churn window, up to the
-    // current week. If no manifest exists yet, start from the churn
-    // cutoff — that catches data from the last ROLLING_CHURN_WEEKS
-    // weeks on first run. Deeper history pre-dates this code path and
-    // is not auto-recovered (would need an admin-triggered backfill,
-    // out of scope here).
     const churnCutoff = this.churnCutoffWeek(currentWeek)
-    const earliestKnown = this.earliestWeekFromManifest(existing)
-    const earliestWeek =
-      earliestKnown !== null && compareIsoWeek(earliestKnown, churnCutoff) < 0
-        ? earliestKnown
-        : churnCutoff
-    const allWeeks = weeksBetween(earliestWeek, currentWeek)
-    const existingShards = new Map<string, ShardEntry>()
-    for (const s of existing?.shards ?? []) existingShards.set(s.file, s)
+    const fileOf = (week: IsoWeek): string => `${table}_${formatIsoWeek(week)}.parquet`
 
-    const newShards: ShardEntry[] = []
+    // Closed weeks already exported stay as they are, also once QuestDB's retention has dropped their rows.
+    const shards = new Map<string, ShardEntry>()
+    for (const shard of existing?.shards ?? []) {
+      const closed = compareIsoWeek(isoWeekOf(new Date(shard.weekStart)), churnCutoff) < 0
+      if (closed && existsSync(join(tableDir, shard.file))) shards.set(shard.file, shard)
+    }
+    const shardsSkipped = shards.size
     let shardsWritten = 0
-    let shardsSkipped = 0
     let bytesWritten = 0
-
-    for (const week of allWeeks) {
-      const file = `${table}_${formatIsoWeek(week)}.parquet`
-      const isOpen = compareIsoWeek(week, currentWeek) === 0
-      const inChurnWindow = compareIsoWeek(week, churnCutoff) >= 0
-      const known = existingShards.get(file)
-      const onDisk = existsSync(join(tableDir, file))
-      const mustWrite = isOpen || inChurnWindow || !known || !onDisk
-
-      if (mustWrite) {
-        const { bytes } = await this.exportWeekToShard(table, week, tableDir, file)
-        const entry: ShardEntry = {
-          file,
-          weekStart: weekStartUtc(week).toISOString(),
-          bytes,
-          exportedAt: nowIso.toISOString()
-        }
-        newShards.push(entry)
-        shardsWritten++
-        bytesWritten += bytes
-      } else {
-        // Closed shard, outside churn window, already present. Reuse the manifest entry.
-        newShards.push(known)
-        shardsSkipped++
-      }
+    const exportWeek = async (week: IsoWeek): Promise<void> => {
+      const file = fileOf(week)
+      const { bytes } = await this.exportWeekToShard(table, week, tableDir, file)
+      shards.set(file, {
+        file,
+        weekStart: weekStartUtc(week).toISOString(),
+        bytes,
+        exportedAt: nowIso.toISOString()
+      })
+      shardsWritten++
+      bytesWritten += bytes
     }
 
-    const openFile = `${table}_${formatIsoWeek(currentWeek)}.parquet`
+    for (const week of weeksBetween(churnCutoff, currentWeek)) await exportWeek(week)
+
+    const failed = new Set(
+      Array.isArray(existing?.failedShards) ? existing.failedShards : undefined
+    )
+    const older = (
+      ranges ? weeksWithRows(ranges) : this.weeksSinceFirstShard(existing, churnCutoff)
+    )
+      .filter((week) => compareIsoWeek(week, churnCutoff) < 0 && !shards.has(fileOf(week)))
+      .sort(
+        (a, b) =>
+          Number(failed.has(fileOf(a))) - Number(failed.has(fileOf(b))) || compareIsoWeek(b, a)
+      )
+    // A backup waits for this run, so years of history are spread over several: at least one week each time.
+    const deadline = Date.now() + this.backfillBudgetMs
+    let olderLeft = older.length
+    for (const week of older) {
+      try {
+        await exportWeek(week)
+        failed.delete(fileOf(week))
+        olderLeft--
+      } catch (err) {
+        failed.add(fileOf(week))
+        this.log(`${table}: older week ${formatIsoWeek(week)} failed: ${errMsg(err)}`)
+      }
+      if (Date.now() >= deadline) break
+    }
+    if (olderLeft > 0) this.log(`${table}: ${olderLeft} older weeks left for the next runs`)
+
+    const newShards = [...shards.values()].sort((a, b) => a.weekStart.localeCompare(b.weekStart))
+
+    const openFile = fileOf(currentWeek)
     const manifest: Manifest = {
       tableName: table,
       schemaVersion: MANIFEST_SCHEMA_VERSION,
       shards: newShards,
       openShard: openFile,
+      ...(failed.size > 0 ? { failedShards: [...failed] } : {}),
       lastExportRun: nowIso.toISOString()
     }
     await writeManifest(tableDir, manifest)
@@ -230,16 +275,10 @@ export class QuestDBExporter implements DatabaseExporter {
     }
   }
 
-  /**
-   * Earliest week recorded in a manifest, or null if no shards exist.
-   * Pure helper, no I/O — manifest is already read by the caller.
-   */
-  private earliestWeekFromManifest(manifest: Manifest | null): IsoWeek | null {
-    if (!manifest || manifest.shards.length === 0) return null
-    const oldest = manifest.shards
-      .map((s) => new Date(s.weekStart))
-      .reduce((a, b) => (a.getTime() < b.getTime() ? a : b))
-    return isoWeekOf(oldest)
+  // Without ranges from the source plugin the first shard is the only hint at how far back rows go.
+  private weeksSinceFirstShard(manifest: Manifest | null, until: IsoWeek): IsoWeek[] {
+    const first = manifest?.shards.map((s) => s.weekStart).sort()[0]
+    return first === undefined ? [] : weeksBetween(isoWeekOf(new Date(first)), until)
   }
 
   private churnCutoffWeek(current: IsoWeek): IsoWeek {
