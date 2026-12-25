@@ -181,6 +181,57 @@ describe('OfferedFilesExporter on a nearly full disk', () => {
     expect(warnings[0]).toContain('no data for 0.05 s')
   })
 
+  it('lets a copy run past the time it had to start, while data keeps coming', async () => {
+    let signal: AbortSignal | undefined
+    const exporter = new OfferedFilesExporter(
+      'tracks',
+      {
+        getJson: () => Promise.resolve({ files: [{ name: 'tracks.db' }] }),
+        getStream: (_path, opts) => {
+          signal = opts.signal
+          return Promise.resolve(
+            Readable.from(
+              (async function* () {
+                for (let i = 0; i < 5; i++) {
+                  await new Promise((resolve) => setTimeout(resolve, 30))
+                  yield Buffer.from('x')
+                }
+              })()
+            )
+          )
+        }
+      },
+      { ...roomy, openMs: 50 }
+    )
+    const result = await exporter.exportAll(dir)
+
+    expect(result.tables.map((t) => t.bytes)).toEqual([5])
+    expect(signal?.aborted).toBe(false)
+  })
+
+  it('gives up on a plugin that never starts sending, keeping the last copy', async () => {
+    await writeFile(join(dir, 'tracks.db'), 'last good')
+    const warnings: string[] = []
+    const exporter = new OfferedFilesExporter(
+      'tracks',
+      {
+        getJson: () => Promise.resolve({ files: [{ name: 'tracks.db' }] }),
+        getStream: (_path, { signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              reject(signal.reason as Error)
+            })
+          })
+      },
+      { ...roomy, openMs: 50, warn: (m) => warnings.push(m) }
+    )
+    const result = await exporter.exportAll(dir)
+
+    expect(result.tables).toEqual([])
+    expect(await readFile(join(dir, 'tracks.db'), 'utf8')).toBe('last good')
+    expect(warnings[0]).toContain('did not start sending it')
+  })
+
   it('stages the file when enough space is left', async () => {
     const exporter = new OfferedFilesExporter('tracks', sized(1 * GIB), disk(8 * GIB))
     const result = await exporter.exportAll(dir)

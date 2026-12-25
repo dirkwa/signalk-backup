@@ -3,11 +3,14 @@
 
 import { mkdir, readdir, rm, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Readable } from 'node:stream'
 import type { DatabaseExporter, ExportResult, TableExport } from './types.js'
 import { errMsg } from '../errors.js'
 import { atomicWrite, type ExportTransport } from './transport.js'
 
-const FETCH_TIMEOUT_MS = 600_000
+// For the plugin to start sending, which may include making its copy first (Tracks copies tracks.db then).
+// Once data flows, only atomicWrite's limit on silence applies, so a large file on a slow disk is never cut.
+const OPEN_TIMEOUT_MS = 3_600_000
 const DETECT_TIMEOUT_MS = 5_000
 const MANIFEST_TIMEOUT_MS = 10_000
 const SAFE_NAME = /^[A-Za-z0-9._-]+$/
@@ -22,6 +25,8 @@ export interface OfferedFilesExporterOptions {
   warn?: (msg: string) => void
   /** Override how long a file may send nothing (tests). */
   idleMs?: number
+  /** Override how long the plugin may take to start sending a file (tests). */
+  openMs?: number
   /** Override statfs (tests). */
   statfs?: (path: string) => Promise<{ bavail: number; bsize: number; blocks: number }>
 }
@@ -41,6 +46,7 @@ export class OfferedFilesExporter implements DatabaseExporter {
   private readonly warn: (msg: string) => void
   private readonly statfs: NonNullable<OfferedFilesExporterOptions['statfs']>
   private readonly idleMs: number | undefined
+  private readonly openMs: number
 
   constructor(
     readonly pluginId: string,
@@ -55,6 +61,7 @@ export class OfferedFilesExporter implements DatabaseExporter {
     }
     this.statfs = opts.statfs ?? statfs
     this.idleMs = opts.idleMs
+    this.openMs = opts.openMs ?? OPEN_TIMEOUT_MS
   }
 
   async detect(): Promise<boolean> {
@@ -78,9 +85,7 @@ export class OfferedFilesExporter implements DatabaseExporter {
     for (const { name, bytes: expected } of files) {
       try {
         const room = await this.roomFor(stagingDir, expected ?? 0)
-        const source = await this.transport.getStream(['files', name], {
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
-        })
+        const source = await this.openFile(name)
         // A size the plugin left out or understated must not eat the reserve either.
         const bytes = await atomicWrite(source, join(stagingDir, name), {
           maxBytes: room,
@@ -106,6 +111,20 @@ export class OfferedFilesExporter implements DatabaseExporter {
       tables: exports,
       totalBytes,
       durationMs: Date.now() - startedAt
+    }
+  }
+
+  private async openFile(name: string): Promise<Readable> {
+    const opening = new AbortController()
+    const timer = setTimeout(() => {
+      opening.abort(
+        new Error(`the plugin did not start sending it within ${this.openMs / 60_000} min`)
+      )
+    }, this.openMs)
+    try {
+      return await this.transport.getStream(['files', name], { signal: opening.signal })
+    } finally {
+      clearTimeout(timer)
     }
   }
 
