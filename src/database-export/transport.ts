@@ -51,8 +51,9 @@ export function httpTransport(
   }
 }
 
-// A source that stops sending without ending would hold every later export and backup.
-const IDLE_TIMEOUT_MS = 120_000
+// A source that stops sending without ending would hold every later export and backup. As long as the
+// exporters' request timeout, so a source that is silent while it works (QuestDB scanning between rows) is not cut.
+const IDLE_TIMEOUT_MS = 600_000
 
 export interface AtomicWriteOptions {
   maxBytes?: number
