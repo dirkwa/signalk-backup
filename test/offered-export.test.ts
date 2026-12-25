@@ -160,6 +160,27 @@ describe('OfferedFilesExporter on a nearly full disk', () => {
     expect(warnings[0]).toContain('larger than the 100 bytes there is room for')
   })
 
+  it('keeps the last copy and warns when a plugin stops sending mid-copy', async () => {
+    await writeFile(join(dir, 'tracks.db'), 'last good')
+    const stalled = new Readable({ read() {} })
+    stalled.push('part')
+    const warnings: string[] = []
+    const exporter = new OfferedFilesExporter(
+      'tracks',
+      {
+        getJson: () => Promise.resolve({ files: [{ name: 'tracks.db' }] }),
+        getStream: () => Promise.resolve(stalled)
+      },
+      { ...roomy, idleMs: 50, warn: (m) => warnings.push(m) }
+    )
+    const result = await exporter.exportAll(dir)
+
+    expect(result.tables).toEqual([])
+    expect(await readFile(join(dir, 'tracks.db'), 'utf8')).toBe('last good')
+    expect(await readdir(dir)).toEqual(['tracks.db'])
+    expect(warnings[0]).toContain('no data for 0.05 s')
+  })
+
   it('stages the file when enough space is left', async () => {
     const exporter = new OfferedFilesExporter('tracks', sized(1 * GIB), disk(8 * GIB))
     const result = await exporter.exportAll(dir)

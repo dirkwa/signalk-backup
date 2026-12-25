@@ -20,6 +20,8 @@ export interface OfferedFilesExporterOptions {
   log?: (msg: string) => void
   /** Operator-visible: a file left out of the backup must not be debug-only. */
   warn?: (msg: string) => void
+  /** Override how long a file may send nothing (tests). */
+  idleMs?: number
   /** Override statfs (tests). */
   statfs?: (path: string) => Promise<{ bavail: number; bsize: number; blocks: number }>
 }
@@ -38,6 +40,7 @@ export class OfferedFilesExporter implements DatabaseExporter {
   private readonly log: (msg: string) => void
   private readonly warn: (msg: string) => void
   private readonly statfs: NonNullable<OfferedFilesExporterOptions['statfs']>
+  private readonly idleMs: number | undefined
 
   constructor(
     readonly pluginId: string,
@@ -51,6 +54,7 @@ export class OfferedFilesExporter implements DatabaseExporter {
       opts.warn?.(text)
     }
     this.statfs = opts.statfs ?? statfs
+    this.idleMs = opts.idleMs
   }
 
   async detect(): Promise<boolean> {
@@ -78,7 +82,10 @@ export class OfferedFilesExporter implements DatabaseExporter {
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
         })
         // A size the plugin left out or understated must not eat the reserve either.
-        const bytes = await atomicWrite(source, join(stagingDir, name), room)
+        const bytes = await atomicWrite(source, join(stagingDir, name), {
+          maxBytes: room,
+          ...(this.idleMs === undefined ? {} : { idleMs: this.idleMs })
+        })
         this.log(`wrote ${name} (${bytes} bytes)`)
         exports.push({
           table: name,

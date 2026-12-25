@@ -51,27 +51,54 @@ export function httpTransport(
   }
 }
 
-function limitTo(maxBytes: number): Transform {
+// A source that stops sending without ending would hold every later export and backup.
+const IDLE_TIMEOUT_MS = 120_000
+
+export interface AtomicWriteOptions {
+  maxBytes?: number
+  /** How long the source may send nothing before the copy fails; a slow but steady copy never does. */
+  idleMs?: number
+}
+
+function guard(maxBytes: number, idleMs: number): Transform {
   let seen = 0
-  return new Transform({
+  let idle: NodeJS.Timeout | undefined
+  const arm = () => {
+    clearTimeout(idle)
+    idle = setTimeout(() => {
+      guarded.destroy(new Error(`no data for ${idleMs / 1000} s`))
+    }, idleMs)
+  }
+  const guarded = new Transform({
     transform(chunk: Buffer | string, _encoding, done) {
+      arm()
       seen += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
       if (seen > maxBytes) done(new Error(`larger than the ${maxBytes} bytes there is room for`))
       else done(null, chunk)
+    },
+    flush(done) {
+      clearTimeout(idle)
+      done()
+    },
+    destroy(err, done) {
+      clearTimeout(idle)
+      done(err)
     }
   })
+  arm()
+  return guarded
 }
 
 // Failed writes unlink the partial so half-written data can't slip into the next snapshot.
 export async function atomicWrite(
   source: Readable,
   finalPath: string,
-  maxBytes = Number.POSITIVE_INFINITY
+  { maxBytes = Number.POSITIVE_INFINITY, idleMs = IDLE_TIMEOUT_MS }: AtomicWriteOptions = {}
 ): Promise<number> {
   const partialPath = `${finalPath}.partial`
   const sink = createWriteStream(partialPath)
   try {
-    await pipeline(source, limitTo(maxBytes), sink)
+    await pipeline(source, guard(maxBytes, idleMs), sink)
     await rename(partialPath, finalPath)
     // What reached the file, whatever chunks the source produced.
     return sink.bytesWritten
