@@ -4,6 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { __test_only__, type BackupCompletedEvent } from '../src/signalk-deltas.js'
+import type { CloudSyncStatus } from '../src/backup-client.js'
 import type { BackupServerAPI } from '../src/types.js'
 
 function makeApp(): { app: BackupServerAPI; handleMessage: ReturnType<typeof vi.fn> } {
@@ -292,5 +293,96 @@ describe('ignores non-backup-completed events', () => {
       type: 'something-else'
     })
     expect(setup.handleMessage).not.toHaveBeenCalled()
+  })
+})
+
+describe('notifications.server.backup.cloudSyncOverdue', () => {
+  const PATH = 'notifications.server.backup.cloudSyncOverdue'
+  const DAY = 24 * 60 * 60 * 1000
+  const NOW = Date.parse('2026-05-21T12:00:00.000Z')
+
+  function cloud(overrides: Partial<CloudSyncStatus> = {}): CloudSyncStatus {
+    return {
+      configured: true,
+      syncMode: 'after_backup',
+      syncFrequency: 'daily',
+      lastSync: new Date(NOW - DAY).toISOString(),
+      lastSyncError: null,
+      ...overrides
+    }
+  }
+
+  function lastCloudValue(): { state: string; message: string } {
+    return findValue(lastOf(deltasForPath(setup.handleMessage, PATH)), PATH) as {
+      state: string
+      message: string
+    }
+  }
+
+  it('stays quiet while the last good sync is within the configured days', () => {
+    __test_only__.evaluateCloudSync(state, cloud(), NOW)
+    expect(deltasForPath(setup.handleMessage, PATH).length).toBe(0)
+  })
+
+  it('warns once the last good sync is older, naming the last error', () => {
+    __test_only__.evaluateCloudSync(
+      state,
+      cloud({ lastSync: new Date(NOW - 8 * DAY).toISOString(), lastSyncError: 'quota exceeded' }),
+      NOW
+    )
+    const v = lastCloudValue()
+    expect(v.state).toBe('warn')
+    expect(v.message).toContain('8 days old')
+    expect(v.message).toContain('quota exceeded')
+  })
+
+  it('sends the warning again only when the age in days changes', () => {
+    const status = cloud({ lastSync: new Date(NOW - 8 * DAY).toISOString() })
+    __test_only__.evaluateCloudSync(state, status, NOW)
+    __test_only__.evaluateCloudSync(state, status, NOW + 60 * 60 * 1000)
+    expect(deltasForPath(setup.handleMessage, PATH).length).toBe(1)
+    __test_only__.evaluateCloudSync(state, status, NOW + DAY)
+    expect(deltasForPath(setup.handleMessage, PATH).length).toBe(2)
+  })
+
+  it('clears after a good sync', () => {
+    __test_only__.evaluateCloudSync(
+      state,
+      cloud({ lastSync: new Date(NOW - 8 * DAY).toISOString() }),
+      NOW
+    )
+    __test_only__.evaluateCloudSync(state, cloud({ lastSync: new Date(NOW).toISOString() }), NOW)
+    expect(lastCloudValue().state).toBe('normal')
+  })
+
+  it('gives a weekly schedule two weeks before warning', () => {
+    const weekly = { syncMode: 'scheduled', syncFrequency: 'weekly' } as const
+    __test_only__.evaluateCloudSync(
+      state,
+      cloud({ ...weekly, lastSync: new Date(NOW - 10 * DAY).toISOString() }),
+      NOW
+    )
+    expect(deltasForPath(setup.handleMessage, PATH).length).toBe(0)
+    __test_only__.evaluateCloudSync(
+      state,
+      cloud({ ...weekly, lastSync: new Date(NOW - 15 * DAY).toISOString() }),
+      NOW
+    )
+    expect(lastCloudValue().state).toBe('warn')
+  })
+
+  it('ignores manual sync, an unconfigured provider and the setting at 0', () => {
+    const old = new Date(NOW - 30 * DAY).toISOString()
+    __test_only__.evaluateCloudSync(state, cloud({ lastSync: old, syncMode: 'manual' }), NOW)
+    __test_only__.evaluateCloudSync(state, cloud({ lastSync: old, configured: false }), NOW)
+    const off = __test_only__.bootstrap(setup.app, 0)
+    __test_only__.evaluateCloudSync(off, cloud({ lastSync: old }), NOW)
+    expect(deltasForPath(setup.handleMessage, PATH).length).toBe(0)
+  })
+
+  it('counts from when the plugin started watching when no sync ever succeeded', () => {
+    const watching = __test_only__.bootstrap(setup.app, 7, NOW - 8 * DAY)
+    __test_only__.evaluateCloudSync(watching, cloud({ lastSync: null }), NOW)
+    expect(lastCloudValue().message).toContain('8 days the plugin has been watching')
   })
 })

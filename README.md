@@ -104,6 +104,9 @@ Notification paths (alarm shape: `state` / `method` / `message` / `timestamp`):
 | `notifications.server.backup.failed` | `alert` (message names the failing destination) | next scheduled run succeeds |
 | `notifications.server.backup.overdue` | `warn` (last success > 2× tier interval) | a scheduled run for that tier succeeds |
 | `notifications.server.backup.storageLow` | `warn` < 10% free, `alert` < 5% | free space ≥ 12% (hysteresis) |
+| `notifications.server.backup.cloudSyncOverdue` | `warn` (last successful cloud sync older than `cloudSyncOverdueDays`, 7 by default) | a cloud sync succeeds |
+
+The cloud sync is checked every hour, and only while it runs after each backup or on a schedule; a manual sync never warns. A scheduled sync is given at least two of its intervals, so a weekly one warns after 14 days. Set `cloudSyncOverdueDays` to 0 to turn the warning off.
 
 `meta` (units, displayName, description) is emitted once on the first event so the data browser renders column labels correctly. It also marks the `server.backup.*` paths never stale by default (`updateContract: "event"`, and `timeout: 0` for Signal K 2.31 to 2.37): each value stands until the next run, so with stale data detection on, Signal K does not time them out between runs. To have one time out anyway on Signal K 2.38 or later, give it the update contract `periodic` and a timeout in the Data Browser. To get human-readable byte values (`MB` / `GiB` / etc.) in the data browser, your SignalK server needs unit-preferences support for `B` — proposed upstream in [SignalK/signalk-server#2696](https://github.com/SignalK/signalk-server/pull/2696). Until that lands, the raw byte count is still emitted; clients can convert client-side.
 

@@ -54,8 +54,19 @@ export const ConfigSchema = Type.Object({
     title: 'Publish backup health to SignalK delta stream',
     description:
       'When enabled (default), the plugin publishes server.backup.* metrics and ' +
-      'notifications.server.backup.* alarms on each scheduled backup run. ' +
+      'notifications.server.backup.* alarms on each scheduled backup run, and checks the ' +
+      'cloud sync every hour. ' +
       'Disable if you do not want these paths in your delta stream.'
+  }),
+  cloudSyncOverdueDays: Type.Integer({
+    default: 7,
+    minimum: 0,
+    title: 'Warn when the cloud copy is older than (days)',
+    description:
+      'Raises notifications.server.backup.cloudSyncOverdue when the cloud sync runs after each ' +
+      'backup or on a schedule and its last successful sync is older than this many days. A ' +
+      'scheduled sync is given at least two of its intervals. 0 turns the warning off. Needs ' +
+      '"Publish backup health to SignalK delta stream".'
   })
 })
 
@@ -89,6 +100,7 @@ export const SCHEMA_DEFAULTS: Config = {
   autoUpdateServer: true,
   externalUrl: '',
   emitSignalKDeltas: true,
+  cloudSyncOverdueDays: 7,
   databaseExport: {
     questdb: false,
     grafana: false,

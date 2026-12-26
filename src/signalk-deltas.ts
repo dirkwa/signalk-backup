@@ -1,5 +1,6 @@
 // WHY: translate backup-server SSE events into SignalK deltas (issue #33); scheduled runs only.
 
+import { BackupClient, type CloudSyncStatus } from './backup-client.js'
 import type { BackupServerAPI } from './types.js'
 
 export type BackupTier = 'hourly' | 'daily' | 'weekly' | 'startup'
@@ -39,15 +40,33 @@ const TIER_INTERVAL_MS: Record<BackupTier, number> = {
 // Documented in README.md "SignalK paths published" — keep in sync.
 const OVERDUE_MULTIPLIER = 2
 
+const DAY_MS = 24 * 60 * 60 * 1000
+// Scheduled cloud syncs send no event, so the plugin asks the server every hour.
+const CLOUD_CHECK_MS = 60 * 60 * 1000
+const CLOUD_FIRST_CHECK_MS = 60 * 1000
+
+type NotificationKey = 'failed' | 'overdue' | 'storageLow' | 'cloudSyncOverdue'
+
+export interface SignalKEmitterConfig {
+  emitSignalKDeltas: boolean
+  /** 0 turns the cloud sync warning off. */
+  cloudSyncOverdueDays: number
+}
+
 interface DeltaEmitterState {
   app: BackupServerAPI
   baseUrl: string
-  config: { emitSignalKDeltas: boolean }
+  config: SignalKEmitterConfig
   abortController: AbortController
   metaEmitted: boolean
   lastSuccessByTier: Map<BackupTier, number>
   activeNotifications: Set<string>
   reconnectTimer: NodeJS.Timeout | null
+  cloudTimer: NodeJS.Timeout | null
+  /** Stands in for the last good sync while the server reports none. */
+  cloudWatchSince: number
+  /** Whole days in the last cloudSyncOverdue message, so it is sent again once a day. */
+  cloudOverdueDays: number | null
   reconnectDelayMs: number
   stopped: boolean
 }
@@ -72,7 +91,7 @@ let state: DeltaEmitterState | null = null
 export function startSignalKEmitter(
   app: BackupServerAPI,
   baseUrl: string,
-  config: { emitSignalKDeltas: boolean }
+  config: SignalKEmitterConfig
 ): void {
   if (state) {
     app.debug('[signalk-deltas] start called while already running — ignoring')
@@ -92,11 +111,15 @@ export function startSignalKEmitter(
     lastSuccessByTier: new Map(),
     activeNotifications: new Set(),
     reconnectTimer: null,
+    cloudTimer: null,
+    cloudWatchSince: Date.now(),
+    cloudOverdueDays: null,
     reconnectDelayMs: 1_000,
     stopped: false
   }
   app.debug(`[signalk-deltas] starting SSE subscriber → ${baseUrl}/api/backups/events/stream`)
   void connect(state)
+  if (config.cloudSyncOverdueDays > 0) scheduleCloudCheck(state, CLOUD_FIRST_CHECK_MS)
 }
 
 export function stopSignalKEmitter(): void {
@@ -106,6 +129,10 @@ export function stopSignalKEmitter(): void {
   if (state.reconnectTimer) {
     clearTimeout(state.reconnectTimer)
     state.reconnectTimer = null
+  }
+  if (state.cloudTimer) {
+    clearTimeout(state.cloudTimer)
+    state.cloudTimer = null
   }
   state.app.debug('[signalk-deltas] stopped')
   state = null
@@ -306,6 +333,58 @@ function evaluateOverdue(s: DeltaEmitterState, event: BackupCompletedEvent): voi
   }
 }
 
+function scheduleCloudCheck(s: DeltaEmitterState, delayMs: number): void {
+  s.cloudTimer = setTimeout(() => {
+    s.cloudTimer = null
+    void checkCloudSync(s).finally(() => {
+      if (!isStopped(s)) scheduleCloudCheck(s, CLOUD_CHECK_MS)
+    })
+  }, delayMs)
+}
+
+async function checkCloudSync(s: DeltaEmitterState): Promise<void> {
+  try {
+    const status = await new BackupClient(s.baseUrl).getCloudStatus()
+    if (isStopped(s)) return
+    evaluateCloudSync(s, status, Date.now())
+  } catch (err) {
+    // An unreachable server is not a stale cloud copy; the next check tries again.
+    s.app.debug(`[signalk-deltas] cloud status check failed: ${(err as Error).message}`)
+  }
+}
+
+export function evaluateCloudSync(
+  s: DeltaEmitterState,
+  status: CloudSyncStatus,
+  now: number
+): void {
+  const days = s.config.cloudSyncOverdueDays
+  // A manual sync runs when the user asks for it, so its age says nothing is broken.
+  if (days <= 0 || !status.configured || status.syncMode === null || status.syncMode === 'manual') {
+    s.cloudOverdueDays = null
+    clearNotification(s, 'cloudSyncOverdue')
+    return
+  }
+  const intervalMs =
+    status.syncMode === 'scheduled' ? (status.syncFrequency === 'weekly' ? 7 : 1) * DAY_MS : 0
+  const limitMs = Math.max(days * DAY_MS, OVERDUE_MULTIPLIER * intervalMs)
+  const lastSync = status.lastSync === null ? Number.NaN : Date.parse(status.lastSync)
+  const since = Number.isNaN(lastSync) ? s.cloudWatchSince : lastSync
+  if (now - since <= limitMs) {
+    s.cloudOverdueDays = null
+    clearNotification(s, 'cloudSyncOverdue')
+    return
+  }
+  const ageDays = Math.floor((now - since) / DAY_MS)
+  if (s.cloudOverdueDays === ageDays) return
+  s.cloudOverdueDays = ageDays
+  const lead = Number.isNaN(lastSync)
+    ? `No successful cloud sync in the ${ageDays} days the plugin has been watching`
+    : `Cloud copy is ${ageDays} days old: last successful sync ${status.lastSync}`
+  const message = status.lastSyncError ? `${lead} (last error: ${status.lastSyncError})` : lead
+  emitNotification(s, 'cloudSyncOverdue', 'warn', message, new Date(now).toISOString())
+}
+
 function evaluateStorageLow(s: DeltaEmitterState, event: BackupCompletedEvent): void {
   if (event.totalBytes <= 0) {
     // Server couldn't statfs — skip rather than raise a misleading alarm.
@@ -344,7 +423,7 @@ interface NotificationValue {
 
 function emitNotification(
   s: DeltaEmitterState,
-  key: 'failed' | 'overdue' | 'storageLow',
+  key: NotificationKey,
   state: 'alert' | 'warn',
   message: string,
   timestamp: string
@@ -368,7 +447,7 @@ function emitNotification(
   s.activeNotifications.add(key)
 }
 
-function clearNotification(s: DeltaEmitterState, key: 'failed' | 'overdue' | 'storageLow'): void {
+function clearNotification(s: DeltaEmitterState, key: NotificationKey): void {
   if (!s.activeNotifications.has(key)) return
   const path = `${NOTIF_BASE}.${key}`
   const now = new Date().toISOString()
@@ -400,21 +479,25 @@ function minTimestamp(next: { hourly: string; daily: string; weekly: string }): 
 // Test-only helpers exposed so the vitest suite can drive the translator without an SSE server.
 export const __test_only__ = {
   /** Inject a fresh state for tests; returns the test handle. */
-  bootstrap(app: BackupServerAPI): DeltaEmitterState {
+  bootstrap(app: BackupServerAPI, cloudSyncOverdueDays = 7, now = Date.now()): DeltaEmitterState {
     return {
       app,
       baseUrl: 'http://test',
-      config: { emitSignalKDeltas: true },
+      config: { emitSignalKDeltas: true, cloudSyncOverdueDays },
       abortController: new AbortController(),
       metaEmitted: false,
       lastSuccessByTier: new Map(),
       activeNotifications: new Set(),
       reconnectTimer: null,
+      cloudTimer: null,
+      cloudWatchSince: now,
+      cloudOverdueDays: null,
       reconnectDelayMs: 1_000,
       stopped: false
     }
   },
   handleEvent,
+  evaluateCloudSync,
   STORAGE_LOW_WARN,
   STORAGE_LOW_ALERT,
   STORAGE_LOW_CLEAR
