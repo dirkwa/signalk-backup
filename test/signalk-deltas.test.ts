@@ -2,8 +2,13 @@
 // calls a real backup-server scheduler tick would produce, plus the failure/overdue/storageLow
 // hysteresis transitions.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { __test_only__, type BackupCompletedEvent } from '../src/signalk-deltas.js'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import {
+  __test_only__,
+  startSignalKEmitter,
+  stopSignalKEmitter,
+  type BackupCompletedEvent
+} from '../src/signalk-deltas.js'
 import type { CloudSyncStatus } from '../src/backup-client.js'
 import type { BackupServerAPI } from '../src/types.js'
 
@@ -384,5 +389,43 @@ describe('notifications.server.backup.cloudSyncOverdue', () => {
     const watching = __test_only__.bootstrap(setup.app, 7, NOW - 8 * DAY)
     __test_only__.evaluateCloudSync(watching, cloud({ lastSync: null }), NOW)
     expect(lastCloudValue().message).toContain('8 days the plugin has been watching')
+  })
+
+  describe('when the emitter restarts', () => {
+    afterEach(() => {
+      stopSignalKEmitter()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    })
+
+    it('clears its warning, since the next emitter could not', async () => {
+      vi.useFakeTimers({ now: NOW })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string, init?: { signal?: AbortSignal }) =>
+          url.endsWith('/api/cloud/status')
+            ? Promise.resolve(
+                new Response(
+                  JSON.stringify(cloud({ lastSync: new Date(NOW - 8 * DAY).toISOString() })),
+                  { headers: { 'content-type': 'application/json' } }
+                )
+              )
+            : new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                  reject(new Error('aborted'))
+                })
+              })
+        )
+      )
+      startSignalKEmitter(setup.app, 'http://test', {
+        emitSignalKDeltas: true,
+        cloudSyncOverdueDays: 7
+      })
+      await vi.advanceTimersByTimeAsync(60 * 1000)
+      expect(lastCloudValue().state).toBe('warn')
+
+      stopSignalKEmitter()
+      expect(lastCloudValue().state).toBe('normal')
+    })
   })
 })

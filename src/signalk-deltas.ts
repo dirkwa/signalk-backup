@@ -124,6 +124,8 @@ export function startSignalKEmitter(
 
 export function stopSignalKEmitter(): void {
   if (!state) return
+  // The next emitter starts with no notifications of its own, so it could never clear this one; it raises it again if the copy is still old.
+  clearNotification(state, 'cloudSyncOverdue')
   state.stopped = true
   state.abortController.abort()
   if (state.reconnectTimer) {

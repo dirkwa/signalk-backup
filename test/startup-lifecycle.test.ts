@@ -113,6 +113,41 @@ describe('startup leaves the server settings alone', () => {
   })
 })
 
+describe('a config save', () => {
+  it('starts the Signal K emitter again with the new settings', async () => {
+    const base = await listen((req, res) => {
+      if (req.url?.startsWith('/api/health')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok' }))
+        return
+      }
+      if (req.url?.startsWith('/api/backups/events/stream')) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sk-backup-test-'))
+    tempDirs.push(dataDir)
+    const app = makeApp(dataDir)
+    const plugin = createPlugin(app as unknown as BackupServerAPI)
+    const debugLines = () => app.debug.mock.calls.map((c) => String(c[0]))
+    const starts = () => debugLines().filter((l) => l.includes('starting SSE subscriber')).length
+
+    const settings = { managedContainer: false, externalUrl: base, emitSignalKDeltas: true }
+    plugin.start({ ...settings, cloudSyncOverdueDays: 7 }, () => undefined)
+    expect(await until(() => starts() === 1)).toBe(true)
+
+    plugin.start({ ...settings, cloudSyncOverdueDays: 0 }, () => undefined)
+    const restarted = await until(() => starts() === 2)
+    await plugin.stop()
+
+    expect(restarted).toBe(true)
+    expect(debugLines().some((l) => l.includes('already running'))).toBe(false)
+  })
+})
+
 describe('startup retry', () => {
   // waitForReady(15s) polls internally before rejecting, so assert on the probing rather than onAttemptFailed.
   it('keeps probing an unreachable server instead of giving up', async () => {

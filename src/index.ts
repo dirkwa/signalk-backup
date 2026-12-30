@@ -266,6 +266,7 @@ export default function (app: BackupServerAPI): Plugin {
       // SignalK re-runs start() on a config save with no stop(), so keeping these reported the previous upstream's readiness while connecting to a new one.
       client = null
       containerAddress = null
+      stopSignalKEmitter()
       stopServerUpdateTimer()
       uplinkReporter.stop()
       exportOffers.start(app)
