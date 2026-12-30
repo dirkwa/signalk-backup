@@ -398,6 +398,44 @@ describe('notifications.server.backup.cloudSyncOverdue', () => {
       vi.useRealTimers()
     })
 
+    it('hands its other notifications to the next emitter, which clears them on recovery', async () => {
+      const events = [
+        baseEvent({ localResult: 'failure', localError: 'kopia exit 1' }),
+        baseEvent()
+      ]
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string) => {
+          if (url.endsWith('/api/cloud/status')) return new Promise(() => undefined)
+          const event = events.shift()
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`))
+            }
+          })
+          return Promise.resolve(
+            new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+          )
+        })
+      )
+      const FAILED = 'notifications.server.backup.failed'
+      const failedState = () =>
+        (findValue(lastOf(deltasForPath(setup.handleMessage, FAILED)), FAILED) as { state: string })
+          .state
+      const config = { emitSignalKDeltas: true, cloudSyncOverdueDays: 0 }
+
+      startSignalKEmitter(setup.app, 'http://test', config)
+      await vi.waitFor(() => {
+        expect(failedState()).toBe('alert')
+      })
+      stopSignalKEmitter()
+
+      startSignalKEmitter(setup.app, 'http://test', config)
+      await vi.waitFor(() => {
+        expect(failedState()).toBe('normal')
+      })
+    })
+
     it('clears its warning, since the next emitter could not', async () => {
       vi.useFakeTimers({ now: NOW })
       vi.stubGlobal(
