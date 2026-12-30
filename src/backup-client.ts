@@ -10,6 +10,7 @@
  *   - getGuiUrl()    — GET  /api/gui-url (used by the redirect HTML's proxy)
  *   - isIdle()       — no restore running (gates an automatic server update)
  *   - putUplinkState() — PUT /api/cloud/uplink (holds automatic cloud syncs on a metered link)
+ *   - getCloudStatus() — GET /api/cloud/status (age of the last good cloud sync)
  *
  * The full API surface (settings, backups list/create/restore, cloud sync,
  * etc.) is exercised by the container's own UI. The plugin doesn't need to
@@ -27,6 +28,16 @@ const SETTLED_RESTORE_STATES: ReadonlySet<string> = new Set([
 ])
 // "ready" is not settled: the user is choosing what to restore from the cloud.
 const SETTLED_CLOUD_RESTORE_PHASES: ReadonlySet<string> = new Set(['idle', 'failed'])
+
+// The fields of GET /api/cloud/status that the overdue warning reads.
+export interface CloudSyncStatus {
+  configured: boolean
+  syncMode: 'manual' | 'after_backup' | 'scheduled' | null
+  syncFrequency: 'daily' | 'weekly' | null
+  /** When the last successful sync finished; failed syncs leave it unchanged. */
+  lastSync: string | null
+  lastSyncError: string | null
+}
 
 export interface BackupServerHealth {
   status: string
@@ -146,6 +157,10 @@ export class BackupClient {
 
   async putUplinkState(state: UplinkState): Promise<void> {
     await this.request('/api/cloud/uplink', { method: 'PUT', body: JSON.stringify({ state }) })
+  }
+
+  async getCloudStatus(): Promise<CloudSyncStatus> {
+    return this.request<CloudSyncStatus>('/api/cloud/status')
   }
 
   get base(): string {

@@ -113,6 +113,110 @@ describe('startup leaves the server settings alone', () => {
   })
 })
 
+describe('a config save', () => {
+  it('keeps the running Signal K emitter and gives it the new settings', async () => {
+    const base = await listen((req, res) => {
+      if (req.url?.startsWith('/api/health')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok' }))
+        return
+      }
+      if (req.url?.startsWith('/api/backups/events/stream')) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sk-backup-test-'))
+    tempDirs.push(dataDir)
+    const app = makeApp(dataDir)
+    const plugin = createPlugin(app as unknown as BackupServerAPI)
+    const debugLines = () => app.debug.mock.calls.map((c) => String(c[0]))
+    const starts = () => debugLines().filter((l) => l.includes('starting SSE subscriber')).length
+    const applied = () => debugLines().some((l) => l.includes('applied the new settings'))
+
+    const settings = { managedContainer: false, externalUrl: base, emitSignalKDeltas: true }
+    plugin.start({ ...settings, cloudSyncOverdueDays: 7 }, () => undefined)
+    expect(await until(() => starts() === 1)).toBe(true)
+
+    plugin.start({ ...settings, cloudSyncOverdueDays: 0 }, () => undefined)
+    const reconfigured = await until(applied)
+    await plugin.stop()
+
+    expect(reconfigured).toBe(true)
+    expect(starts()).toBe(1)
+  })
+  it('stops the emitter of a server the new settings no longer name', async () => {
+    const base = await listen((req, res) => {
+      if (req.url?.startsWith('/api/health')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok' }))
+        return
+      }
+      if (req.url?.startsWith('/api/backups/events/stream')) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sk-backup-test-'))
+    tempDirs.push(dataDir)
+    const app = makeApp(dataDir)
+    const plugin = createPlugin(app as unknown as BackupServerAPI)
+    const debugLines = () => app.debug.mock.calls.map((c) => String(c[0]))
+
+    const settings = { managedContainer: false, emitSignalKDeltas: true, cloudSyncOverdueDays: 7 }
+    plugin.start({ ...settings, externalUrl: base }, () => undefined)
+    expect(await until(() => debugLines().some((l) => l.includes('starting SSE subscriber')))).toBe(
+      true
+    )
+
+    plugin.start({ ...settings, externalUrl: '' }, () => undefined)
+    const stopped = debugLines().some((l) => l.includes('[signalk-deltas] stopped'))
+    await plugin.stop()
+
+    expect(stopped).toBe(true)
+  })
+
+  it('gives the emitter the new settings even when the server no longer answers', async () => {
+    let answering = true
+    const base = await listen((req, res) => {
+      if (!answering) return
+      if (req.url?.startsWith('/api/health')) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok' }))
+        return
+      }
+      if (req.url?.startsWith('/api/backups/events/stream')) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'sk-backup-test-'))
+    tempDirs.push(dataDir)
+    const app = makeApp(dataDir)
+    const plugin = createPlugin(app as unknown as BackupServerAPI)
+    const debugLines = () => app.debug.mock.calls.map((c) => String(c[0]))
+
+    const settings = { managedContainer: false, externalUrl: base }
+    plugin.start({ ...settings, emitSignalKDeltas: true, cloudSyncOverdueDays: 7 }, () => undefined)
+    expect(await until(() => debugLines().some((l) => l.includes('starting SSE subscriber')))).toBe(
+      true
+    )
+
+    answering = false
+    plugin.start({ ...settings, emitSignalKDeltas: false }, () => undefined)
+    const stopped = debugLines().some((l) => l.includes('[signalk-deltas] stopped'))
+    await plugin.stop()
+
+    expect(stopped).toBe(true)
+  })
+})
+
 describe('startup retry', () => {
   // waitForReady(15s) polls internally before rejecting, so assert on the probing rather than onAttemptFailed.
   it('keeps probing an unreachable server instead of giving up', async () => {

@@ -33,7 +33,11 @@ import { runAllExports } from './database-export/index.js'
 import { ExportOffers } from './database-export/offers.js'
 import { registerStagingRoutes } from './database-export/staging-routes.js'
 import { isHostRestoreRunning, registerHostRestoreRoutes } from './restore-host-write.js'
-import { startSignalKEmitter, stopSignalKEmitter } from './signalk-deltas.js'
+import {
+  applySignalKEmitterSettings,
+  startSignalKEmitter,
+  stopSignalKEmitter
+} from './signalk-deltas.js'
 import { UplinkReporter, type GetPluginsList } from './uplink-state.js'
 import { resolveSignalkBaseUrl as resolveBaseUrl } from './signalk-base-url.js'
 import { errMsg } from './errors.js'
@@ -254,6 +258,10 @@ export default function (app: BackupServerAPI): Plugin {
           ...(config.databaseExport ?? {})
         }
       }
+      const sameUpstream =
+        currentSettings !== null &&
+        currentSettings.managedContainer === merged.managedContainer &&
+        (merged.managedContainer || currentSettings.externalUrl === merged.externalUrl)
       currentSettings = merged
       const gen = ++lifecycleGeneration
       // Retire any previous startup first. Without this a start() during an
@@ -266,6 +274,15 @@ export default function (app: BackupServerAPI): Plugin {
       // SignalK re-runs start() on a config save with no stop(), so keeping these reported the previous upstream's readiness while connecting to a new one.
       client = null
       containerAddress = null
+      // Applied before the startup waits for a server that may never answer, or returns for want of an address.
+      if (sameUpstream) {
+        applySignalKEmitterSettings({
+          emitSignalKDeltas: merged.emitSignalKDeltas,
+          cloudSyncOverdueDays: merged.cloudSyncOverdueDays
+        })
+      } else {
+        stopSignalKEmitter()
+      }
       stopServerUpdateTimer()
       uplinkReporter.stop()
       exportOffers.start(app)
@@ -649,7 +666,10 @@ export default function (app: BackupServerAPI): Plugin {
     containerAddress = address
     client = new BackupClient(address)
     stopSignalKEmitter()
-    startSignalKEmitter(app, address, { emitSignalKDeltas: currentSettings.emitSignalKDeltas })
+    startSignalKEmitter(app, address, {
+      emitSignalKDeltas: currentSettings.emitSignalKDeltas,
+      cloudSyncOverdueDays: currentSettings.cloudSyncOverdueDays
+    })
     void uplinkReporter.report()
   }
 
@@ -866,7 +886,8 @@ export default function (app: BackupServerAPI): Plugin {
     client = pending
     app.setPluginStatus(`Backup engine ready at ${address}`)
     startSignalKEmitter(app, address, {
-      emitSignalKDeltas: settings.emitSignalKDeltas
+      emitSignalKDeltas: settings.emitSignalKDeltas,
+      cloudSyncOverdueDays: settings.cloudSyncOverdueDays
     })
     startDbExportTimer()
     scheduleServerUpdate(gen, SERVER_UPDATE_FIRST_CHECK_MS)
@@ -878,7 +899,10 @@ export default function (app: BackupServerAPI): Plugin {
     // Deferred to here so ready cannot be true before the upstream answered.
     client = c
     app.setPluginStatus(`Connected to external backup-server at ${url}`)
-    startSignalKEmitter(app, url, { emitSignalKDeltas: settings.emitSignalKDeltas })
+    startSignalKEmitter(app, url, {
+      emitSignalKDeltas: settings.emitSignalKDeltas,
+      cloudSyncOverdueDays: settings.cloudSyncOverdueDays
+    })
     uplinkReporter.start()
     // Not otherPlugins: it is on by default, and the note would then show for every external setup.
     const { questdb, grafana, signalkDatabase } = settings.databaseExport
