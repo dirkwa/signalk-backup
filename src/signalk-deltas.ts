@@ -60,7 +60,7 @@ interface DeltaEmitterState {
   abortController: AbortController
   metaEmitted: boolean
   lastSuccessByTier: Map<BackupTier, number>
-  activeNotifications: Set<string>
+  activeNotifications: Set<NotificationKey>
   reconnectTimer: NodeJS.Timeout | null
   cloudTimer: NodeJS.Timeout | null
   /** Stands in for the last good sync while the server reports none. */
@@ -128,8 +128,8 @@ export function startSignalKEmitter(
 
 export function stopSignalKEmitter(): void {
   if (!state) return
-  // An emitter for another server, or with the threshold at 0, never checks again; it raises it again if the copy is still old.
-  clearNotification(state, 'cloudSyncOverdue')
+  // No emitter that follows can clear what this one raised; it raises again what still holds.
+  for (const key of [...state.activeNotifications]) clearNotification(state, key)
   state.stopped = true
   state.abortController.abort()
   if (state.reconnectTimer) {
@@ -142,6 +142,12 @@ export function stopSignalKEmitter(): void {
   }
   state.app.debug('[signalk-deltas] stopped')
   state = null
+}
+
+export function applySignalKEmitterSettings(config: SignalKEmitterConfig): void {
+  if (!state) return
+  if (config.emitSignalKDeltas) applySettings(state, config)
+  else stopSignalKEmitter()
 }
 
 function applySettings(s: DeltaEmitterState, config: SignalKEmitterConfig): void {
