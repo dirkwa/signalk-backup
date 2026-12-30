@@ -86,8 +86,6 @@ function isBackupCompleted(e: { type: string }): boolean {
 }
 
 let state: DeltaEmitterState | null = null
-// A config save replaces the emitter; the next one must still be able to clear what this one raised.
-let inheritedNotifications = new Set<string>()
 
 // WHY idempotent + reconnect: container restart / image update during run shouldn't lose deltas.
 export function startSignalKEmitter(
@@ -96,8 +94,12 @@ export function startSignalKEmitter(
   config: SignalKEmitterConfig
 ): void {
   if (state) {
-    app.debug('[signalk-deltas] start called while already running — ignoring')
-    return
+    // A config save keeps the emitter, so what it remembers (last successes, raised notifications) still holds.
+    if (state.baseUrl === baseUrl && config.emitSignalKDeltas) {
+      applySettings(state, config)
+      return
+    }
+    stopSignalKEmitter()
   }
   if (!config.emitSignalKDeltas) {
     app.debug('[signalk-deltas] emitSignalKDeltas=false — not starting subscriber')
@@ -111,7 +113,7 @@ export function startSignalKEmitter(
     abortController: new AbortController(),
     metaEmitted: false,
     lastSuccessByTier: new Map(),
-    activeNotifications: inheritedNotifications,
+    activeNotifications: new Set(),
     reconnectTimer: null,
     cloudTimer: null,
     cloudWatchSince: Date.now(),
@@ -119,7 +121,6 @@ export function startSignalKEmitter(
     reconnectDelayMs: 1_000,
     stopped: false
   }
-  inheritedNotifications = new Set()
   app.debug(`[signalk-deltas] starting SSE subscriber → ${baseUrl}/api/backups/events/stream`)
   void connect(state)
   if (config.cloudSyncOverdueDays > 0) scheduleCloudCheck(state, CLOUD_FIRST_CHECK_MS)
@@ -127,9 +128,8 @@ export function startSignalKEmitter(
 
 export function stopSignalKEmitter(): void {
   if (!state) return
-  // Cleared rather than handed on: with the threshold at 0 the next emitter never checks; it raises it again if the copy is still old.
+  // An emitter for another server, or with the threshold at 0, never checks again; it raises it again if the copy is still old.
   clearNotification(state, 'cloudSyncOverdue')
-  inheritedNotifications = state.activeNotifications
   state.stopped = true
   state.abortController.abort()
   if (state.reconnectTimer) {
@@ -142,6 +142,21 @@ export function stopSignalKEmitter(): void {
   }
   state.app.debug('[signalk-deltas] stopped')
   state = null
+}
+
+function applySettings(s: DeltaEmitterState, config: SignalKEmitterConfig): void {
+  s.config = config
+  if (s.cloudTimer) {
+    clearTimeout(s.cloudTimer)
+    s.cloudTimer = null
+  }
+  if (config.cloudSyncOverdueDays > 0) {
+    scheduleCloudCheck(s, CLOUD_FIRST_CHECK_MS)
+  } else {
+    s.cloudOverdueDays = null
+    clearNotification(s, 'cloudSyncOverdue')
+  }
+  s.app.debug('[signalk-deltas] already running — applied the new settings')
 }
 
 async function connect(s: DeltaEmitterState): Promise<void> {
@@ -343,7 +358,10 @@ function scheduleCloudCheck(s: DeltaEmitterState, delayMs: number): void {
   s.cloudTimer = setTimeout(() => {
     s.cloudTimer = null
     void checkCloudSync(s).finally(() => {
-      if (!isStopped(s)) scheduleCloudCheck(s, CLOUD_CHECK_MS)
+      // New settings may have scheduled the next check, or turned the check off, while this one ran.
+      if (!isStopped(s) && s.cloudTimer === null && s.config.cloudSyncOverdueDays > 0) {
+        scheduleCloudCheck(s, CLOUD_CHECK_MS)
+      }
     })
   }, delayMs)
 }

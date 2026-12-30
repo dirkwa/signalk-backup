@@ -391,52 +391,124 @@ describe('notifications.server.backup.cloudSyncOverdue', () => {
     expect(lastCloudValue().message).toContain('8 days the plugin has been watching')
   })
 
-  describe('when the emitter restarts', () => {
+  describe('across a config save', () => {
     afterEach(() => {
       stopSignalKEmitter()
       vi.unstubAllGlobals()
       vi.useRealTimers()
     })
 
-    it('hands its other notifications to the next emitter, which clears them on recovery', async () => {
-      const events = [
-        baseEvent({ localResult: 'failure', localError: 'kopia exit 1' }),
-        baseEvent()
-      ]
-      vi.stubGlobal(
-        'fetch',
-        vi.fn((url: string) => {
-          if (url.endsWith('/api/cloud/status')) return new Promise(() => undefined)
-          const event = events.shift()
-          const body = new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`))
-            }
-          })
-          return Promise.resolve(
-            new Response(body, { headers: { 'content-type': 'text/event-stream' } })
-          )
+    it('keeps the last successes and raised notifications of the running emitter', async () => {
+      let stream: ReadableStreamDefaultController<Uint8Array> | undefined
+      const fetchMock = vi.fn((url: string) => {
+        if (url.endsWith('/api/cloud/status')) return new Promise(() => undefined)
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller
+          }
+        })
+        return Promise.resolve(
+          new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+        )
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      const send = (event: BackupCompletedEvent) => {
+        stream?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`))
+      }
+      const stateOf = (path: string) => {
+        const deltas = deltasForPath(setup.handleMessage, path)
+        if (deltas.length === 0) return undefined
+        return (findValue(lastOf(deltas), path) as { state: string }).state
+      }
+      const FAILED = 'notifications.server.backup.failed'
+      const OVERDUE = 'notifications.server.backup.overdue'
+
+      startSignalKEmitter(setup.app, 'http://test', {
+        emitSignalKDeltas: true,
+        cloudSyncOverdueDays: 7
+      })
+      await vi.waitFor(() => {
+        expect(stream).toBeDefined()
+      })
+      const runs = () => deltasForPath(setup.handleMessage, 'server.backup.lastRunTimestamp').length
+      send(baseEvent({ timestamp: '2026-05-21T00:00:00.000Z' }))
+      await vi.waitFor(() => {
+        expect(runs()).toBe(1)
+      })
+
+      startSignalKEmitter(setup.app, 'http://test', {
+        emitSignalKDeltas: true,
+        cloudSyncOverdueDays: 0
+      })
+      send(
+        baseEvent({
+          timestamp: '2026-05-21T03:00:00.000Z',
+          localResult: 'failure',
+          localError: 'kopia exit 1'
         })
       )
-      const FAILED = 'notifications.server.backup.failed'
-      const failedState = () =>
-        (findValue(lastOf(deltasForPath(setup.handleMessage, FAILED)), FAILED) as { state: string })
-          .state
-      const config = { emitSignalKDeltas: true, cloudSyncOverdueDays: 0 }
-
-      startSignalKEmitter(setup.app, 'http://test', config)
       await vi.waitFor(() => {
-        expect(failedState()).toBe('alert')
+        expect(stateOf(FAILED)).toBe('alert')
       })
-      stopSignalKEmitter()
+      expect(stateOf(OVERDUE)).toBe('warn')
 
-      startSignalKEmitter(setup.app, 'http://test', config)
-      await vi.waitFor(() => {
-        expect(failedState()).toBe('normal')
+      startSignalKEmitter(setup.app, 'http://test', {
+        emitSignalKDeltas: true,
+        cloudSyncOverdueDays: 7
       })
+      send(baseEvent({ timestamp: '2026-05-21T04:00:00.000Z' }))
+      await vi.waitFor(() => {
+        expect(stateOf(FAILED)).toBe('normal')
+      })
+      expect(stateOf(OVERDUE)).toBe('normal')
+      expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/stream'))).toHaveLength(1)
     })
 
-    it('clears its warning, since the next emitter could not', async () => {
+    it('applies a new cloud sync threshold to the running emitter', async () => {
+      vi.useFakeTimers({ now: NOW })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string) =>
+          url.endsWith('/api/cloud/status')
+            ? Promise.resolve(
+                new Response(
+                  JSON.stringify(cloud({ lastSync: new Date(NOW - 8 * DAY).toISOString() })),
+                  { headers: { 'content-type': 'application/json' } }
+                )
+              )
+            : new Promise(() => undefined)
+        )
+      )
+      startSignalKEmitter(setup.app, 'http://test', {
+        emitSignalKDeltas: true,
+        cloudSyncOverdueDays: 0
+      })
+      await vi.advanceTimersByTimeAsync(60 * 1000)
+      expect(deltasForPath(setup.handleMessage, PATH)).toHaveLength(0)
+
+      startSignalKEmitter(setup.app, 'http://test', {
+        emitSignalKDeltas: true,
+        cloudSyncOverdueDays: 7
+      })
+      await vi.advanceTimersByTimeAsync(60 * 1000)
+      expect(lastCloudValue().state).toBe('warn')
+
+      startSignalKEmitter(setup.app, 'http://test', {
+        emitSignalKDeltas: true,
+        cloudSyncOverdueDays: 0
+      })
+      expect(lastCloudValue().state).toBe('normal')
+    })
+  })
+
+  describe('when the emitter stops', () => {
+    afterEach(() => {
+      stopSignalKEmitter()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    })
+
+    it('clears its warning, since no emitter checks it any more', async () => {
       vi.useFakeTimers({ now: NOW })
       vi.stubGlobal(
         'fetch',
